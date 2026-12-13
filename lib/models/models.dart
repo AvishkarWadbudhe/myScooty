@@ -1,0 +1,912 @@
+import 'dart:math' as math;
+
+bool _eq(Object? a, Object? b) => a == b;
+
+// ---------------------------------------------------------------- link and battery
+
+enum LinkPhase { idle, connecting, ready }
+
+/// One pack (or the scooter total) as last reported; null = never reported.
+class PackSnapshot {
+  const PackSnapshot({
+    this.soc,
+    this.health,
+    this.energy,
+    this.temperatureC,
+    this.status,
+    this.updatedAt = 0,
+  });
+
+  final double? soc;
+  final double? health;
+  final double? energy;
+  final double? temperatureC;
+
+  /// Raw BMS status: 4 = drive, 0/2 = standby.
+  final int? status;
+  final int updatedAt;
+
+  PackSnapshot copyWith({
+    double? soc,
+    double? health,
+    double? energy,
+    double? temperatureC,
+    int? status,
+    int? updatedAt,
+  }) {
+    return PackSnapshot(
+      soc: soc ?? this.soc,
+      health: health ?? this.health,
+      energy: energy ?? this.energy,
+      temperatureC: temperatureC ?? this.temperatureC,
+      status: status ?? this.status,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+}
+
+class BatterySnapshot {
+  const BatterySnapshot({
+    this.total = const PackSnapshot(),
+    this.front = const PackSnapshot(),
+    this.rear = const PackSnapshot(),
+    this.fresh = false,
+    this.charging = false,
+  });
+
+  final PackSnapshot total;
+  final PackSnapshot front;
+  final PackSnapshot rear;
+
+  /// A recent total charge reading while the link is up.
+  final bool fresh;
+  final bool charging;
+
+  bool get hasData =>
+      total.updatedAt > 0 || front.updatedAt > 0 || rear.updatedAt > 0;
+
+  double? get soc => total.soc;
+
+  /// Total state of charge, or the pack average while the total is missing.
+  double? get socOrPackAverage {
+    if (total.soc != null) return total.soc;
+    final f = front.soc;
+    final r = rear.soc;
+    if (f != null && r != null) return (f + r) / 2;
+    return f ?? r;
+  }
+
+  double? get health =>
+      total.health ??
+      (front.health != null && rear.health != null
+          ? (front.health! + rear.health!) / 2
+          : front.health ?? rear.health);
+
+  double? get temperatureC {
+    final values = [
+      front.temperatureC,
+      rear.temperatureC,
+    ].whereType<double>().toList();
+    if (values.isEmpty) return total.temperatureC;
+    return values.reduce(math.max);
+  }
+
+  double? get imbalance {
+    final a = front.soc;
+    final b = rear.soc;
+    if (a == null || b == null) return null;
+    return (a - b).abs();
+  }
+
+  BatterySnapshot copyWith({
+    PackSnapshot? total,
+    PackSnapshot? front,
+    PackSnapshot? rear,
+    bool? fresh,
+    bool? charging,
+  }) {
+    return BatterySnapshot(
+      total: total ?? this.total,
+      front: front ?? this.front,
+      rear: rear ?? this.rear,
+      fresh: fresh ?? this.fresh,
+      charging: charging ?? this.charging,
+    );
+  }
+}
+
+enum DriveState {
+  unknown('—'),
+  standby('Standby'),
+  drive('Drive'),
+  charging('Charging');
+
+  const DriveState(this.label);
+  final String label;
+
+  static DriveState of(int? status, bool charging) {
+    if (charging) return DriveState.charging;
+    if (status == 4) return DriveState.drive;
+    if (status == 0 || status == 2) return DriveState.standby;
+    return DriveState.unknown;
+  }
+}
+
+/// Riding mode reported by the vehicle state, with the top speed it allows.
+///
+/// The TCU sends a raw mode nibble but does not name the modes. The raw codes
+/// are mapped 0/1/2 → Eco/Ride/Sport (inferred); when a speed limit is present
+/// that is a more reliable hint. Riders can override the detected mode in More.
+enum RideMode {
+  eco('Eco', 45),
+  ride('Ride', 70),
+  sport('Sport', 80);
+
+  const RideMode(this.label, this.topSpeedKmh);
+
+  final String label;
+  final int topSpeedKmh;
+
+  /// Range relative to Eco. Drag rises with the square of speed, so the
+  /// estimate is scaled down for the faster modes while keeping Eco as the
+  /// familiar reference.
+  double get rangeFactor => 45 / topSpeedKmh;
+
+  static RideMode? fromRaw(int? raw) => switch (raw) {
+    0 => eco,
+    1 => ride,
+    2 => sport,
+    _ => null,
+  };
+
+  static RideMode? fromSpeedLimit(int? kmh) {
+    if (kmh == null || kmh <= 0) return null;
+    if (kmh <= 50) return eco;
+    if (kmh <= 75) return ride;
+    return sport;
+  }
+}
+
+class VehicleStatus {
+  const VehicleStatus({
+    this.ignitionOn,
+    this.handleLocked,
+    this.immobilised,
+    this.speedLimitKmh,
+    this.odometerKm,
+    this.rideModeCode,
+  });
+
+  final bool? ignitionOn;
+  final bool? handleLocked;
+  final bool? immobilised;
+  final int? speedLimitKmh;
+  final double? odometerKm;
+
+  /// Raw rides-mode nibble from 0x0105 byte 2 (names are not in the protocol).
+  final int? rideModeCode;
+
+  VehicleStatus copyWith({
+    bool? ignitionOn,
+    bool? handleLocked,
+    bool? immobilised,
+    int? speedLimitKmh,
+    double? odometerKm,
+    int? rideModeCode,
+  }) {
+    return VehicleStatus(
+      ignitionOn: ignitionOn ?? this.ignitionOn,
+      handleLocked: handleLocked ?? this.handleLocked,
+      immobilised: immobilised ?? this.immobilised,
+      speedLimitKmh: speedLimitKmh ?? this.speedLimitKmh,
+      odometerKm: odometerKm ?? this.odometerKm,
+      rideModeCode: rideModeCode ?? this.rideModeCode,
+    );
+  }
+}
+
+class RangeEstimate {
+  const RangeEstimate({
+    required this.km,
+    required this.estimated,
+    required this.kmPerPercent,
+    required this.learned,
+    this.mode,
+    double? baseKmPerPercent,
+  }) : baseKmPerPercent = baseKmPerPercent ?? kmPerPercent;
+
+  final double km;
+  final bool estimated;
+
+  /// Efficiency after applying the current riding mode.
+  final double kmPerPercent;
+
+  /// Learned efficiency before the mode adjustment.
+  final double baseKmPerPercent;
+  final bool learned;
+  final RideMode? mode;
+
+  /// Range under another riding mode, using the same state of charge.
+  double kmFor(RideMode other, double soc) =>
+      (soc * baseKmPerPercent * other.rangeFactor).floorToDouble();
+}
+
+// ---------------------------------------------------------------- places and rides
+
+class GeoPoint {
+  const GeoPoint(this.lat, this.lng);
+  final double lat;
+  final double lng;
+
+  @override
+  bool operator ==(Object other) =>
+      other is GeoPoint && _eq(lat, other.lat) && _eq(lng, other.lng);
+
+  @override
+  int get hashCode => Object.hash(lat, lng);
+}
+
+class Ride {
+  const Ride({
+    required this.id,
+    required this.start,
+    required this.end,
+    required this.distanceM,
+    required this.durationS,
+    required this.peakKmh,
+    required this.avgKmh,
+    this.socStart,
+    this.socEnd,
+    required this.startPlace,
+    required this.endPlace,
+    required this.track,
+    this.speeds = const [],
+  });
+
+  final String id;
+  final DateTime start;
+  final DateTime end;
+  final double distanceM;
+  final int durationS;
+  final double peakKmh;
+  final double avgKmh;
+  final double? socStart;
+  final double? socEnd;
+  final String startPlace;
+  final String endPlace;
+  final List<GeoPoint> track;
+
+  /// Speed samples for the detail chart (km/h).
+  final List<double> speeds;
+
+  double? get batteryUsed {
+    final a = socStart;
+    final b = socEnd;
+    if (a == null || b == null) return null;
+    final used = a - b;
+    return used >= 0 ? used : null;
+  }
+
+  String get title => '$startPlace → $endPlace';
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'start': start.millisecondsSinceEpoch,
+    'end': end.millisecondsSinceEpoch,
+    'distanceM': distanceM,
+    'durationS': durationS,
+    'peakKmh': peakKmh,
+    'avgKmh': avgKmh,
+    'socStart': socStart,
+    'socEnd': socEnd,
+    'startPlace': startPlace,
+    'endPlace': endPlace,
+    'track': track.map((p) => [p.lat, p.lng]).toList(),
+    'speeds': speeds,
+  };
+
+  static Ride fromJson(Map<String, Object?> json) {
+    final track = <GeoPoint>[];
+    for (final raw in (json['track'] as List? ?? const [])) {
+      final pair = raw as List;
+      track.add(
+        GeoPoint((pair[0] as num).toDouble(), (pair[1] as num).toDouble()),
+      );
+    }
+    return Ride(
+      id: json['id'] as String,
+      start: DateTime.fromMillisecondsSinceEpoch(json['start'] as int),
+      end: DateTime.fromMillisecondsSinceEpoch(json['end'] as int),
+      distanceM: (json['distanceM'] as num).toDouble(),
+      durationS: (json['durationS'] as num).toInt(),
+      peakKmh: (json['peakKmh'] as num).toDouble(),
+      avgKmh: (json['avgKmh'] as num).toDouble(),
+      socStart: (json['socStart'] as num?)?.toDouble(),
+      socEnd: (json['socEnd'] as num?)?.toDouble(),
+      startPlace: json['startPlace'] as String? ?? 'Start',
+      endPlace: json['endPlace'] as String? ?? 'Finish',
+      track: track,
+      speeds: ((json['speeds'] as List?) ?? const [])
+          .map((v) => (v as num).toDouble())
+          .toList(),
+    );
+  }
+}
+
+class ChargingSession {
+  const ChargingSession({
+    required this.start,
+    required this.end,
+    required this.socStart,
+    required this.socEnd,
+    required this.percentPerHour,
+  });
+
+  final DateTime start;
+  final DateTime end;
+  final double socStart;
+  final double socEnd;
+  final double percentPerHour;
+
+  int get durationS => end.difference(start).inSeconds;
+
+  Map<String, Object?> toJson() => {
+    'start': start.millisecondsSinceEpoch,
+    'end': end.millisecondsSinceEpoch,
+    'socStart': socStart,
+    'socEnd': socEnd,
+    'percentPerHour': percentPerHour,
+  };
+
+  static ChargingSession fromJson(Map<String, Object?> json) {
+    return ChargingSession(
+      start: DateTime.fromMillisecondsSinceEpoch(json['start'] as int),
+      end: DateTime.fromMillisecondsSinceEpoch(json['end'] as int),
+      socStart: (json['socStart'] as num).toDouble(),
+      socEnd: (json['socEnd'] as num).toDouble(),
+      percentPerHour: (json['percentPerHour'] as num).toDouble(),
+    );
+  }
+}
+
+class TelemetryPoint {
+  const TelemetryPoint({
+    required this.time,
+    this.socFront,
+    this.socRear,
+    this.rangeKm,
+    this.temperatureC,
+    this.health,
+    this.balance,
+  });
+
+  final DateTime time;
+  final double? socFront;
+  final double? socRear;
+  final double? rangeKm;
+  final double? temperatureC;
+  final double? health;
+  final double? balance;
+
+  double? get soc {
+    final a = socFront;
+    final b = socRear;
+    if (a != null && b != null) return (a + b) / 2;
+    return a ?? b;
+  }
+}
+
+/// Live ride being recorded.
+class RideState {
+  const RideState({
+    this.riding = false,
+    this.distanceM = 0,
+    this.durationS = 0,
+    this.peakKmh = 0,
+    this.avgKmh = 0,
+    this.socStart,
+    this.startedAt,
+    this.gpsFix = false,
+    this.startPlace,
+    this.revision = 0,
+    this.charging,
+  });
+
+  final bool riding;
+  final double distanceM;
+  final int durationS;
+  final double peakKmh;
+  final double avgKmh;
+  final double? socStart;
+  final DateTime? startedAt;
+  final bool gpsFix;
+  final String? startPlace;
+  final int revision;
+  final ChargingLive? charging;
+
+  RideState copyWith({
+    bool? riding,
+    double? distanceM,
+    int? durationS,
+    double? peakKmh,
+    double? avgKmh,
+    double? socStart,
+    DateTime? startedAt,
+    bool? gpsFix,
+    String? startPlace,
+    int? revision,
+    ChargingLive? charging,
+    bool clearCharging = false,
+  }) {
+    return RideState(
+      riding: riding ?? this.riding,
+      distanceM: distanceM ?? this.distanceM,
+      durationS: durationS ?? this.durationS,
+      peakKmh: peakKmh ?? this.peakKmh,
+      avgKmh: avgKmh ?? this.avgKmh,
+      socStart: socStart ?? this.socStart,
+      startedAt: startedAt ?? this.startedAt,
+      gpsFix: gpsFix ?? this.gpsFix,
+      startPlace: startPlace ?? this.startPlace,
+      revision: revision ?? this.revision,
+      charging: clearCharging ? null : charging ?? this.charging,
+    );
+  }
+}
+
+class ChargingLive {
+  const ChargingLive({
+    required this.start,
+    required this.socStart,
+    required this.socEnd,
+    required this.durationS,
+    required this.percentPerHour,
+  });
+
+  final DateTime start;
+  final double socStart;
+  final double socEnd;
+  final int durationS;
+  final double percentPerHour;
+
+  double get gained => socEnd - socStart;
+}
+
+class ParkedSpot {
+  const ParkedSpot({
+    required this.lat,
+    required this.lng,
+    required this.accuracyM,
+    required this.time,
+    this.place,
+  });
+
+  final double lat;
+  final double lng;
+  final double accuracyM;
+  final DateTime time;
+  final String? place;
+
+  Map<String, Object?> toJson() => {
+    'lat': lat,
+    'lng': lng,
+    'accuracyM': accuracyM,
+    'time': time.millisecondsSinceEpoch,
+    'place': place,
+  };
+
+  static ParkedSpot fromJson(Map<String, Object?> json) => ParkedSpot(
+    lat: (json['lat'] as num).toDouble(),
+    lng: (json['lng'] as num).toDouble(),
+    accuracyM: (json['accuracyM'] as num?)?.toDouble() ?? 10,
+    time: DateTime.fromMillisecondsSinceEpoch(json['time'] as int),
+    place: json['place'] as String?,
+  );
+}
+
+// ---------------------------------------------------------------- navigation
+
+enum Maneuver {
+  straight,
+  slightLeft,
+  left,
+  sharpLeft,
+  slightRight,
+  right,
+  sharpRight,
+  uTurnLeft,
+  uTurnRight,
+  keepLeft,
+  keepRight,
+  merge,
+  forkLeft,
+  forkRight,
+  rampLeft,
+  rampRight,
+  roundabout,
+  ferry,
+  wrongWay,
+  destination,
+  depart,
+  unknown;
+
+  bool get isLeft =>
+      this == slightLeft ||
+      this == left ||
+      this == sharpLeft ||
+      this == uTurnLeft ||
+      this == keepLeft ||
+      this == forkLeft ||
+      this == rampLeft;
+
+  static Maneuver fromGoogleTitle(String title) {
+    final t = title.toLowerCase();
+    if (t.contains('destination') || t.contains('arrive')) {
+      return Maneuver.destination;
+    }
+    if (t.contains('u-turn') || t.contains('u turn')) {
+      return t.contains('right') ? Maneuver.uTurnRight : Maneuver.uTurnLeft;
+    }
+    if (t.contains('roundabout')) return Maneuver.roundabout;
+    if (t.contains('keep left')) return Maneuver.keepLeft;
+    if (t.contains('keep right')) return Maneuver.keepRight;
+    if (t.contains('slight left')) return Maneuver.slightLeft;
+    if (t.contains('slight right')) return Maneuver.slightRight;
+    if (t.contains('sharp left')) return Maneuver.sharpLeft;
+    if (t.contains('sharp right')) return Maneuver.sharpRight;
+    if (t.contains('merge')) return Maneuver.merge;
+    if (t.contains('fork')) {
+      return t.contains('left') ? Maneuver.forkLeft : Maneuver.forkRight;
+    }
+    if (t.contains('ramp')) {
+      return t.contains('left') ? Maneuver.rampLeft : Maneuver.rampRight;
+    }
+    if (t.contains('ferry')) return Maneuver.ferry;
+    if (t.contains('left')) return Maneuver.left;
+    if (t.contains('right')) return Maneuver.right;
+    if (t.contains('head') ||
+        t.contains('continue') ||
+        t.contains('straight')) {
+      return Maneuver.straight;
+    }
+    return Maneuver.unknown;
+  }
+}
+
+class NavPreview {
+  const NavPreview({
+    this.active = false,
+    this.maneuver = Maneuver.unknown,
+    this.distanceM,
+    this.road,
+    this.remainingM,
+    this.remainingMin,
+    this.arrival,
+    this.onScooter = false,
+    this.instruction,
+    this.updatedAt,
+  });
+
+  final bool active;
+  final Maneuver maneuver;
+  final double? distanceM;
+  final String? road;
+  final double? remainingM;
+  final int? remainingMin;
+  final DateTime? arrival;
+  final bool onScooter;
+  final String? instruction;
+  final DateTime? updatedAt;
+
+  double? get rangeSpareKm {
+    if (!active) return null;
+    return null;
+  }
+
+  NavPreview copyWith({
+    bool? active,
+    Maneuver? maneuver,
+    double? distanceM,
+    String? road,
+    double? remainingM,
+    int? remainingMin,
+    DateTime? arrival,
+    bool? onScooter,
+    String? instruction,
+    DateTime? updatedAt,
+  }) {
+    return NavPreview(
+      active: active ?? this.active,
+      maneuver: maneuver ?? this.maneuver,
+      distanceM: distanceM ?? this.distanceM,
+      road: road ?? this.road,
+      remainingM: remainingM ?? this.remainingM,
+      remainingMin: remainingMin ?? this.remainingMin,
+      arrival: arrival ?? this.arrival,
+      onScooter: onScooter ?? this.onScooter,
+      instruction: instruction ?? this.instruction,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+}
+
+// ---------------------------------------------------------------- phone media and calls
+
+class MediaState {
+  const MediaState({
+    required this.title,
+    required this.artist,
+    required this.playing,
+    this.progress = Duration.zero,
+    this.duration = Duration.zero,
+    this.onScooter = false,
+  });
+
+  final String title;
+  final String artist;
+  final bool playing;
+  final Duration progress;
+  final Duration duration;
+  final bool onScooter;
+
+  double get progressFraction {
+    if (duration.inMilliseconds <= 0) return 0;
+    return (progress.inMilliseconds / duration.inMilliseconds).clamp(0.0, 1.0);
+  }
+
+  MediaState copyWith({
+    String? title,
+    String? artist,
+    bool? playing,
+    Duration? progress,
+    Duration? duration,
+    bool? onScooter,
+  }) {
+    return MediaState(
+      title: title ?? this.title,
+      artist: artist ?? this.artist,
+      playing: playing ?? this.playing,
+      progress: progress ?? this.progress,
+      duration: duration ?? this.duration,
+      onScooter: onScooter ?? this.onScooter,
+    );
+  }
+}
+
+enum CallPhase { idle, ringing, active, ended }
+
+class CallState {
+  const CallState({
+    this.phase = CallPhase.idle,
+    this.name = '',
+    this.connectedAt,
+    this.outgoing = false,
+    this.onScooter = false,
+  });
+
+  final CallPhase phase;
+  final String name;
+  final DateTime? connectedAt;
+  final bool outgoing;
+  final bool onScooter;
+
+  bool get inCall => phase == CallPhase.ringing || phase == CallPhase.active;
+
+  int durationS(DateTime now) => connectedAt == null
+      ? 0
+      : math.max(0, now.difference(connectedAt!).inSeconds);
+}
+
+// ---------------------------------------------------------------- settings
+
+enum Feature { directions, music, calls, handlebar, autoConnect }
+
+/// Persisted appearance choices. Kept free of Flutter types so storage and
+/// state can use them without importing the UI layer.
+enum AppThemeMode {
+  system('System'),
+  light('Light'),
+  dark('Dark');
+
+  const AppThemeMode(this.label);
+  final String label;
+}
+
+enum AccentTheme {
+  ember('Ember'),
+  ocean('Ocean'),
+  violet('Violet'),
+  aurora('Aurora');
+
+  const AccentTheme(this.label);
+  final String label;
+}
+
+enum AppAlert { range, chargeTarget, chargeStopped, parking, messageSender }
+
+class SavedScooter {
+  const SavedScooter({
+    required this.id,
+    required this.name,
+    required this.bleName,
+    this.pin,
+    this.brand = 'Vida',
+    this.lastUsed,
+  });
+
+  /// Bluetooth remote id (MAC on Android).
+  final String id;
+  final String name;
+  final String bleName;
+  final String? pin;
+  final String brand;
+  final DateTime? lastUsed;
+
+  SavedScooter copyWith({String? name, String? pin, DateTime? lastUsed}) {
+    return SavedScooter(
+      id: id,
+      name: name ?? this.name,
+      bleName: bleName,
+      pin: pin ?? this.pin,
+      brand: brand,
+      lastUsed: lastUsed ?? this.lastUsed,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    'bleName': bleName,
+    'pin': pin,
+    'brand': brand,
+    'lastUsed': lastUsed?.millisecondsSinceEpoch,
+  };
+
+  static SavedScooter fromJson(Map<String, Object?> json) => SavedScooter(
+    id: json['id'] as String,
+    name: json['name'] as String? ?? 'My scooter',
+    bleName: json['bleName'] as String? ?? 'HMC',
+    pin: json['pin'] as String?,
+    brand: json['brand'] as String? ?? 'Vida',
+    lastUsed: json['lastUsed'] == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(json['lastUsed'] as int),
+  );
+}
+
+class NfcTag {
+  const NfcTag(this.value);
+  final String value;
+}
+
+// ---------------------------------------------------------------- formatting helpers
+
+abstract final class Fmt {
+  static const none = '—';
+
+  static String decimal(double value, [int digits = 1]) {
+    if (value.isNaN || value.isInfinite) return none;
+    if (digits == 0) return value.round().toString();
+    return value.toStringAsFixed(digits);
+  }
+
+  /// 62 m → 62 m, 4.28 km → 4.3 km, 32 km → 32 km.
+  static String distance(double meters) {
+    if (meters.isNaN) return none;
+    final km = meters / 1000;
+    if (km < 1) return '${meters.round()} m';
+    if (km < 10) return '${km.toStringAsFixed(1)} km';
+    return '${km.round()} km';
+  }
+
+  static String distanceValue(double meters) =>
+      distance(meters).split(' ').first;
+
+  static String distanceUnit(double meters) => distance(meters).split(' ').last;
+
+  /// m:ss under an hour, then h:mm.
+  static String timer(int seconds) {
+    final s = math.max(0, seconds);
+    final h = s ~/ 3600;
+    final m = (s % 3600) ~/ 60;
+    final sec = s % 60;
+    if (h > 0) return '$h:${m.toString().padLeft(2, '0')}';
+    return '$m:${sec.toString().padLeft(2, '0')}';
+  }
+
+  static String duration(int seconds) {
+    final s = math.max(0, seconds);
+    if (s < 60) return '${s}s';
+    final m = s ~/ 60;
+    if (m < 60) return '$m min';
+    final h = m ~/ 60;
+    final rem = m % 60;
+    return rem == 0 ? '${h}h' : '${h}h ${rem}m';
+  }
+
+  static String speed(double kmh) => '${kmh.round()} km/h';
+
+  static String clock(DateTime time) {
+    final local = time.toLocal();
+    final h = local.hour.toString().padLeft(2, '0');
+    final m = local.minute.toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  static String dayOfWeek(DateTime time) {
+    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    return days[time.weekday - 1];
+  }
+
+  static String monthShort(DateTime time) {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return months[time.month - 1];
+  }
+
+  static String date(DateTime time) => '${time.day} ${monthShort(time)}';
+
+  static String dateLong(DateTime time) =>
+      '${dayOfWeek(time)} ${time.day} ${monthShort(time)}';
+
+  static String ago(DateTime time, DateTime now) {
+    final diff = now.difference(time);
+    if (diff.inSeconds < 60) return 'just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes} min ago';
+    if (diff.inHours < 24 && time.day == now.day) {
+      return 'today, ${clock(time)}';
+    }
+    final yesterday = DateTime(now.year, now.month, now.day - 1);
+    if (time.year == yesterday.year &&
+        time.month == yesterday.month &&
+        time.day == yesterday.day) {
+      return 'yesterday, ${clock(time)}';
+    }
+    return '${date(time)}, ${clock(time)}';
+  }
+
+  static String parkedAgo(DateTime time, DateTime now) {
+    final diff = now.difference(time);
+    if (diff.inSeconds < 60) return 'just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes} min ago';
+    if (time.day == now.day &&
+        time.month == now.month &&
+        time.year == now.year) {
+      return 'at ${clock(time)}';
+    }
+    return '${dateLong(time)}, ${clock(time)}';
+  }
+
+  static String weekdayShort(DateTime time) {
+    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    return days[time.weekday - 1];
+  }
+}
+
+/// "12 km spare", "Tight · 3 km spare", "Short by 4 km".
+enum RangeLevel { ok, tight, short }
+
+class RangeVerdict {
+  const RangeVerdict(
+    this.level,
+    this.label,
+    this.spareWholeKm,
+    this.shortWholeKm,
+  );
+  final RangeLevel level;
+  final String label;
+  final int spareWholeKm;
+  final int shortWholeKm;
+}

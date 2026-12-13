@@ -1,0 +1,35 @@
+name: myscooty
+description: "A calm, glanceable companion for Hero Vida scooters."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+
+  # Material 3 widgets (this Flutter release moved them out of flutter/material)
+  material_ui: ^1.13.0
+
+  # Scooter link
+  flutter_blue_plus: ^2.3.17
+  permission_handler: ^13.1.1
+
+  # Rides, location and driving directions
+  geolocator: ^14.2.0
+  url_launcher: ^6.3.3
+
+  # Local state, charts and formatting
+  shared_preferences: ^2.5.6
+  intl: ^0.20.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
