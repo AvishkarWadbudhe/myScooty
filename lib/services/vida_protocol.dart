@@ -4,6 +4,42 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../models/models.dart';
 
+/// Stats tags seen on 0x0402. Tag 1 is the BMS stream; the rest are probed so
+/// their frames can be shown and decoded over time.
+abstract final class VidaStatsTags {
+  static const int bms = 1;
+  static const List<int> all = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+
+  static String label(int tag) => switch (tag) {
+    1 => 'BMS',
+    2 => 'Dynamics',
+    3 => 'Static',
+    4 => 'EV faults',
+    5 => 'Motor',
+    6 => 'Temperature',
+    7 => 'GNSS',
+    8 => 'IMU',
+    9 => 'Alerts',
+    10 => 'Network',
+    11 => 'ECU',
+    12 => 'ICE faults',
+    13 => 'Status',
+    _ => 'Tag $tag',
+  };
+
+  static String summary(int tag, List<int> bytes) {
+    if (tag == 1) {
+      final bms = decodeVidaBms(bytes);
+      if (bms != null) {
+        final soc = bms.total.soc?.toStringAsFixed(1) ?? '?';
+        final temp = bms.total.temperatureC?.toStringAsFixed(1) ?? '?';
+        return 'BMS · total $soc% · $temp °C · status ${bms.total.status}';
+      }
+    }
+    return '${label(tag)} · ${bytes.length} bytes';
+  }
+}
+
 /// Hero Vida TCU protocol, based on public interoperability notes. Only the
 /// plaintext channels are used; the encrypted command service is never touched.
 abstract final class VidaUuids {
@@ -34,6 +70,37 @@ abstract final class VidaUuids {
   static Guid _short(int value) {
     final hex = value.toRadixString(16).padLeft(4, '0');
     return Guid('0000$hex-0000-1000-8000-00805f9b34fb');
+  }
+
+  /// Readable name for a characteristic or service UUID in the traffic log.
+  static String label(Guid uuid) {
+    // `str` is shortened for 16-bit UUIDs (e.g. "0103"); `str128` always has
+    // the full 36-character form, which is what the log needs to label.
+    final id = uuid.str128.toLowerCase();
+    final short = id.substring(4, 8).toUpperCase();
+    final name = switch (short) {
+      '0101' => 'info',
+      '0102' => 'phoneOs',
+      '0103' => 'phoneHeartbeat',
+      '0104' => 'tcuHeartbeat',
+      '0105' => 'vehicleState',
+      '0106' => 'esyncState',
+      '0301' => 'phoneStatus',
+      '0302' => 'caller',
+      '0303' => 'nav',
+      '0304' => 'musicState',
+      '0305' => 'song',
+      '0306' => 'handlebar',
+      '0307' => 'voice',
+      '0401' => 'statsRequest',
+      '0402' => 'statsFrames',
+      _ => null,
+    };
+    if (name != null) return '$name (0x$short)';
+    if (id == serviceInfo.str128.toLowerCase()) return 'serviceInfo';
+    if (id == serviceCluster.str128.toLowerCase()) return 'serviceCluster';
+    if (id == serviceStats.str128.toLowerCase()) return 'serviceStats';
+    return 'gatt ${uuid.str128.substring(0, 8)}';
   }
 
   /// The service UUID a Vida TCU advertises.
@@ -114,13 +181,10 @@ VidaBmsFrame? decodeVidaBms(List<int> bytes) {
     temperatureC: temp(5),
     status: status,
   );
-  final charging =
-      status == 1 ||
-      status == 3 ||
-      pack1Status == 1 ||
-      pack1Status == 3 ||
-      pack2Status == 1 ||
-      pack2Status == 3;
+  // Status 3 is a short transition between drive and standby; treating it as
+  // charging made the cluster badge flicker. Only the explicit charge state
+  // (1) is used here. A sustained rising SOC is added by AppState.
+  final charging = status == 1 || pack1Status == 1 || pack2Status == 1;
   return VidaBmsFrame(
     total: total,
     front: VidaPackFrame(

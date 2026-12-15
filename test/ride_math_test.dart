@@ -8,6 +8,7 @@ Ride ride({
   required double km,
   double? socStart,
   double? socEnd,
+  RideMode? mode = RideMode.eco,
 }) {
   final end = start.add(const Duration(minutes: 20));
   return Ride(
@@ -20,6 +21,7 @@ Ride ride({
     avgKmh: km * 3,
     socStart: socStart,
     socEnd: socEnd,
+    mode: mode,
     startPlace: 'Home',
     endPlace: 'Office',
     track: const [],
@@ -65,6 +67,21 @@ void main() {
       ]);
       expect(learned.learned, isFalse);
       expect(learned.rides, 0);
+      expect(learned.kmPerPercent, RangeModel.defaultKmPerPercent);
+    });
+
+    test('ignores older rides that did not record a mode', () {
+      final learned = learnEfficiency([
+        ride(
+          id: 'old',
+          start: DateTime(2026, 1, 1),
+          km: 20,
+          socStart: 90,
+          socEnd: 80,
+          mode: null,
+        ),
+      ]);
+      expect(learned.learned, isFalse);
       expect(learned.kmPerPercent, RangeModel.defaultKmPerPercent);
     });
 
@@ -118,6 +135,25 @@ void main() {
       expect(learned.kmPerPercent, closeTo(1.26, 0.0001));
       expect(learned.rides, 2);
     });
+
+    test('normalises faster modes to the Eco baseline', () {
+      // 5.94 km for 10% in Sport is the same efficiency as 9.9 km for 10%
+      // in Eco (99 km full charge).
+      final learned = learnEfficiency([
+        ride(
+          id: 'sport',
+          start: DateTime(2026, 1, 1),
+          km: 5.94,
+          socStart: 90,
+          socEnd: 80,
+          mode: RideMode.sport,
+        ),
+      ]);
+      expect(
+        learned.kmPerPercent,
+        closeTo(RangeModel.defaultKmPerPercent, 0.01),
+      );
+    });
   });
 
   group('estimateRange', () {
@@ -151,7 +187,7 @@ void main() {
         const LearnedEfficiency(RangeModel.defaultKmPerPercent, false, 0),
       )!;
       expect(estimate.estimated, isTrue);
-      expect(estimate.km, 56);
+      expect(estimate.km, 49);
     });
 
     test('returns null without a state of charge', () {
@@ -165,10 +201,18 @@ void main() {
       final ride = estimateRange(battery, base, mode: RideMode.ride)!;
       final sport = estimateRange(battery, base, mode: RideMode.sport)!;
       expect(eco.km, 60);
-      expect(ride.km, 38);
-      expect(sport.km, 33);
+      expect(ride.km, 42);
+      expect(sport.km, 36);
       expect(ride.mode, RideMode.ride);
-      expect(ride.kmPerPercent, closeTo(45 / 70, 0.0001));
+      expect(ride.kmPerPercent, closeTo(70 / 99, 0.0001));
+    });
+
+    test('matches the scooter at full charge in every mode', () {
+      const battery = BatterySnapshot(total: PackSnapshot(soc: 100));
+      const base = LearnedEfficiency(RangeModel.defaultKmPerPercent, false, 0);
+      expect(estimateRange(battery, base, mode: RideMode.eco)!.km, 99);
+      expect(estimateRange(battery, base, mode: RideMode.ride)!.km, 70);
+      expect(estimateRange(battery, base, mode: RideMode.sport)!.km, 60);
     });
 
     test('offers the same charge under every mode', () {
@@ -179,7 +223,7 @@ void main() {
         mode: RideMode.eco,
       )!;
       expect(eco.kmFor(RideMode.eco, 60), 60);
-      expect(eco.kmFor(RideMode.sport, 60), 33);
+      expect(eco.kmFor(RideMode.sport, 60), 36);
     });
   });
 

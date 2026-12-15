@@ -601,40 +601,60 @@ class _Stat extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final content = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 12, color: ink.withValues(alpha: 0.45)),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: context.text.labelSmall!.copyWith(
-                  color: ink.withValues(alpha: 0.5),
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 12, color: ink.withValues(alpha: 0.45)),
+              const SizedBox(width: 3),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.text.labelSmall!.copyWith(
+                    color: ink.withValues(alpha: 0.5),
+                    fontSize: 10,
+                  ),
                 ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 2),
-        ValueUnit(
-          value: value,
-          unit: unit,
-          valueStyle: context.text.titleLarge!.copyWith(
-            fontSize: 20,
-            fontWeight: FontWeight.w800,
+            ],
           ),
-          unitStyle: context.text.labelSmall,
-          color: ink,
-          unitColor: ink.withValues(alpha: 0.55),
-          spacing: 3,
-        ),
-      ],
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  value,
+                  maxLines: 1,
+                  style: context.text.titleLarge!.copyWith(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: ink,
+                    height: 1,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Text(
+                  unit,
+                  style: context.text.labelSmall!.copyWith(
+                    color: ink.withValues(alpha: 0.55),
+                    fontSize: 10,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
     if (onTap == null) return content;
     return Pressable(onTap: onTap, child: content);

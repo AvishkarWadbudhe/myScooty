@@ -1,9 +1,15 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../models/models.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import 'communication_log_screen.dart';
 import 'pair_scooter_screen.dart';
 
 class MoreScreen extends StatelessWidget {
@@ -271,6 +277,38 @@ class MoreScreen extends StatelessWidget {
                   : '${state.logLines.length} lines',
               icon: Icons.receipt_long,
               onTap: () => _showLog(context, state),
+            ),
+            ListRow(
+              title: 'Communication log',
+              supporting: state.frames.isEmpty
+                  ? 'Record raw scooter traffic and share it'
+                  : '${state.frames.length} frames · ${state.captureFrames ? 'capturing' : 'paused'}',
+              icon: Icons.swap_horiz,
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const CommunicationLogScreen(),
+                ),
+              ),
+            ),
+            ListRow(
+              title: 'Location for rides',
+              supporting: state.locationMessage,
+              icon: Icons.location_on_outlined,
+              onTap: state.locationReady ? null : state.fixLocation,
+            ),
+            ListRow(
+              title: 'Export backup',
+              supporting:
+                  '${state.rides.length} rides · '
+                  '${state.chargingSessions.length} charges',
+              icon: Icons.backup_outlined,
+              onTap: () => _exportBackup(context, state),
+            ),
+            ListRow(
+              title: 'Restore backup',
+              supporting: 'Replace local history from a backup file',
+              icon: Icons.restore,
+              onTap: () => _restoreBackup(context, state),
             ),
             ListRow(
               title: 'Delete recorded rides',
@@ -611,6 +649,87 @@ class MoreScreen extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _exportBackup(BuildContext context, AppState state) async {
+    final stamp = DateTime.now()
+        .toIso8601String()
+        .replaceAll(':', '-')
+        .replaceAll('.', '-');
+    final name = 'myscooty-backup-$stamp.json';
+    try {
+      final bytes = Uint8List.fromList(utf8.encode(state.exportBackupJson()));
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile.fromData(bytes, name: name, mimeType: 'application/json'),
+          ],
+          fileNameOverrides: [name],
+          title: 'MyScooty backup',
+          subject: 'MyScooty backup',
+          text:
+              '${state.rides.length} rides · '
+              '${state.chargingSessions.length} charges',
+        ),
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Backup ready to share')));
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not export backup: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _restoreBackup(BuildContext context, AppState state) async {
+    try {
+      final files = await FilePicker.pickFiles(
+        dialogTitle: 'Restore MyScooty backup',
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+      );
+      if (files.isEmpty) return;
+      final bytes = await files.single.readAsBytes();
+      final text = utf8.decode(bytes);
+      if (!context.mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Restore this backup?'),
+          content: const Text(
+            'Rides, charging history, parked spot and settings on this phone '
+            'will be replaced. Bluetooth PINs are not included in backups.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Restore'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+      await state.restoreBackup(text);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Backup restored')));
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not restore backup: $error')),
+        );
+      }
+    }
   }
 
   Future<void> _confirmClearRides(BuildContext context, AppState state) async {

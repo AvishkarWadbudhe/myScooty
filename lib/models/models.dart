@@ -6,6 +6,77 @@ bool _eq(Object? a, Object? b) => a == b;
 
 enum LinkPhase { idle, connecting, ready }
 
+/// One line in the app ↔ scooter communication log. Raw GATT traffic uses TX
+/// (phone → scooter) and RX (scooter → phone); app-level milestones use event.
+enum BleFrameDirection { tx, rx, event }
+
+class BleFrame {
+  const BleFrame({
+    required this.at,
+    required this.direction,
+    required this.label,
+    this.bytes = const <int>[],
+    this.detail = '',
+    this.isError = false,
+  });
+
+  final DateTime at;
+  final BleFrameDirection direction;
+  final String label;
+  final List<int> bytes;
+  final String detail;
+  final bool isError;
+
+  String get arrow => switch (direction) {
+    BleFrameDirection.tx => '→',
+    BleFrameDirection.rx => '←',
+    BleFrameDirection.event => '•',
+  };
+
+  String get hex => Fmt.hex(bytes);
+
+  /// Printable bytes only, with dots for control characters. Song and caller
+  /// frames are ASCII, so this makes them readable next to the hex.
+  String get ascii {
+    if (bytes.isEmpty) return '';
+    return String.fromCharCodes(
+      bytes.map((byte) => byte >= 0x20 && byte <= 0x7E ? byte : 0x2E),
+    );
+  }
+
+  /// Full line for the exported text file.
+  String format([String? device]) {
+    final parts = <String>[
+      '${Fmt.logStamp(at)} $arrow $label',
+      if (device != null && device.isNotEmpty) '    device: $device',
+      if (bytes.isNotEmpty) ...[
+        '    hex: $hex',
+        if (ascii.trim().isNotEmpty) '    txt: $ascii',
+      ],
+      if (detail.isNotEmpty) '    $detail',
+      if (isError) '    ERROR',
+    ];
+    return parts.join('\n');
+  }
+}
+
+/// Last frame seen for one stats tag (1 = BMS, 2 = dynamics, …).
+class StatsSnapshot {
+  const StatsSnapshot({
+    required this.tag,
+    required this.bytes,
+    required this.updatedAt,
+    this.summary = '',
+  });
+
+  final int tag;
+  final List<int> bytes;
+  final DateTime updatedAt;
+  final String summary;
+
+  String get hex => Fmt.hex(bytes);
+}
+
 /// One pack (or the scooter total) as last reported; null = never reported.
 class PackSnapshot {
   const PackSnapshot({
@@ -138,19 +209,28 @@ enum DriveState {
 /// are mapped 0/1/2 → Eco/Ride/Sport (inferred); when a speed limit is present
 /// that is a more reliable hint. Riders can override the detected mode in More.
 enum RideMode {
-  eco('Eco', 45),
-  ride('Ride', 70),
-  sport('Sport', 80);
+  eco('Eco', 45, 99),
+  ride('Ride', 70, 70),
+  sport('Sport', 80, 60);
 
-  const RideMode(this.label, this.topSpeedKmh);
+  const RideMode(this.label, this.topSpeedKmh, this.fullChargeKm);
 
   final String label;
   final int topSpeedKmh;
 
-  /// Range relative to Eco. Drag rises with the square of speed, so the
-  /// estimate is scaled down for the faster modes while keeping Eco as the
-  /// familiar reference.
-  double get rangeFactor => 45 / topSpeedKmh;
+  /// Range shown by the scooter at 100% in this mode.
+  final int fullChargeKm;
+
+  /// Range relative to Eco, using the scooter's displayed full-charge ranges
+  /// instead of a generic speed curve: Eco 99 km, Ride 70 km, Sport 60 km.
+  double get rangeFactor => fullChargeKm / 99;
+
+  static RideMode? fromName(String? name) {
+    for (final mode in RideMode.values) {
+      if (mode.name == name) return mode;
+    }
+    return null;
+  }
 
   static RideMode? fromRaw(int? raw) => switch (raw) {
     0 => eco,
@@ -261,6 +341,7 @@ class Ride {
     required this.endPlace,
     required this.track,
     this.speeds = const [],
+    this.mode,
   });
 
   final String id;
@@ -278,6 +359,9 @@ class Ride {
 
   /// Speed samples for the detail chart (km/h).
   final List<double> speeds;
+
+  /// Riding mode while this ride was recorded, when the scooter reported one.
+  final RideMode? mode;
 
   double? get batteryUsed {
     final a = socStart;
@@ -303,6 +387,7 @@ class Ride {
     'endPlace': endPlace,
     'track': track.map((p) => [p.lat, p.lng]).toList(),
     'speeds': speeds,
+    'mode': mode?.name,
   };
 
   static Ride fromJson(Map<String, Object?> json) {
@@ -329,6 +414,7 @@ class Ride {
       speeds: ((json['speeds'] as List?) ?? const [])
           .map((v) => (v as num).toDouble())
           .toList(),
+      mode: RideMode.fromName(json['mode'] as String?),
     );
   }
 }
@@ -630,6 +716,42 @@ class NavPreview {
   }
 }
 
+// ---------------------------------------------------------------- phone cues
+
+enum PhoneEventKind { navigation, media, call }
+
+/// One notification-derived cue from Android. The native listener sends these
+/// over the existing notification event channel.
+class PhoneEvent {
+  const PhoneEvent({
+    required this.kind,
+    required this.active,
+    this.title = '',
+    this.text = '',
+    this.subText = '',
+    this.name = '',
+    this.playing = false,
+    this.positionMs = 0,
+    this.durationMs = 0,
+    this.phase = 'idle',
+    this.postedAt,
+    this.preview,
+  });
+
+  final PhoneEventKind kind;
+  final bool active;
+  final String title;
+  final String text;
+  final String subText;
+  final String name;
+  final bool playing;
+  final int positionMs;
+  final int durationMs;
+  final String phase;
+  final DateTime? postedAt;
+  final NavPreview? preview;
+}
+
 // ---------------------------------------------------------------- phone media and calls
 
 class MediaState {
@@ -831,6 +953,26 @@ abstract final class Fmt {
     final h = local.hour.toString().padLeft(2, '0');
     final m = local.minute.toString().padLeft(2, '0');
     return '$h:$m';
+  }
+
+  static String hex(List<int> bytes) => bytes
+      .map((byte) => byte.toRadixString(16).padLeft(2, '0').toUpperCase())
+      .join(' ');
+
+  /// Millisecond-precision time for the communication log.
+  static String logTime(DateTime time) {
+    final local = time.toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    String three(int value) => value.toString().padLeft(3, '0');
+    return '${two(local.hour)}:${two(local.minute)}:${two(local.second)}.${three(local.millisecond)}';
+  }
+
+  /// Sortable local timestamp for exported log files.
+  static String logStamp(DateTime time) {
+    final local = time.toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} '
+        '${two(local.hour)}:${two(local.minute)}:${two(local.second)}.${local.millisecond.toString().padLeft(3, '0')}';
   }
 
   static String dayOfWeek(DateTime time) {

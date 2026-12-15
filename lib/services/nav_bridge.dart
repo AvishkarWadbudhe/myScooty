@@ -4,9 +4,9 @@ import 'package:flutter/services.dart';
 
 import '../models/models.dart';
 
-/// Bridge to the Android notification listener that reads Google Maps'
-/// navigation notification. On platforms without it the stream is empty and
-/// the Navigate tab explains how to set it up.
+/// Bridge to the Android notification listener that reads Maps directions,
+/// the active media session and call notifications. On platforms without it
+/// the stream is empty and the app explains how to grant access.
 class NavBridge {
   NavBridge();
 
@@ -35,18 +35,79 @@ class NavBridge {
     } catch (_) {}
   }
 
-  Stream<NavPreview> get previews => _events
+  Stream<PhoneEvent> get events => _events
       .receiveBroadcastStream()
       .map((event) {
         if (event is Map) {
-          return parse(event.cast<Object?, Object?>());
+          return parseEvent(event.cast<Object?, Object?>());
         }
         return null;
       })
       .where((event) => event != null)
-      .cast<NavPreview>();
+      .cast<PhoneEvent>();
 
-  /// Parses the notification payload the native listener forwards.
+  /// Parses one cue from the native notification listener.
+  static PhoneEvent parseEvent(Map<Object?, Object?> data) {
+    final type = data['type'] as String? ?? 'nav';
+    final active = data['active'] as bool? ?? false;
+    final title = (data['title'] as String? ?? '').trim();
+    final text = (data['text'] as String? ?? '').trim();
+    final subText = (data['subText'] as String? ?? '').trim();
+    final postedAt = data['postedAt'] as int?;
+    final kind = switch (type) {
+      'media' => PhoneEventKind.media,
+      'call' => PhoneEventKind.call,
+      _ => PhoneEventKind.navigation,
+    };
+    return PhoneEvent(
+      kind: kind,
+      active: active,
+      title: title,
+      text: text,
+      subText: subText,
+      name: (data['name'] as String? ?? '').trim(),
+      playing: data['playing'] as bool? ?? false,
+      positionMs: (data['positionMs'] as num?)?.toInt() ?? 0,
+      durationMs: (data['durationMs'] as num?)?.toInt() ?? 0,
+      phase: (data['phase'] as String? ?? 'idle').trim(),
+      postedAt: postedAt == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(postedAt),
+      preview: kind == PhoneEventKind.navigation ? parse(data) : null,
+    );
+  }
+
+  /// Turns a media event into the app's playback state.
+  static MediaState parseMedia(PhoneEvent event) => MediaState(
+    title: event.active ? event.title : '',
+    artist: event.active ? event.text : '',
+    playing: event.active && event.playing,
+    progress: Duration(milliseconds: event.active ? event.positionMs : 0),
+    duration: Duration(milliseconds: event.active ? event.durationMs : 0),
+    onScooter: event.active,
+  );
+
+  /// Turns a call event into the app's call state.
+  static CallState parseCall(PhoneEvent event) {
+    final phase = switch (event.phase) {
+      'ringing' => CallPhase.ringing,
+      'active' => CallPhase.active,
+      'ended' => CallPhase.ended,
+      _ => event.active ? CallPhase.ringing : CallPhase.idle,
+    };
+    return CallState(
+      phase: phase,
+      name: event.active
+          ? (event.name.isNotEmpty ? event.name : event.title)
+          : '',
+      connectedAt: phase == CallPhase.active
+          ? (event.postedAt ?? DateTime.now())
+          : null,
+      onScooter: event.active,
+    );
+  }
+
+  /// Parses the Maps navigation payload the native listener forwards.
   static NavPreview parse(Map<Object?, Object?> data) {
     final title = (data['title'] as String? ?? '').trim();
     final text = (data['text'] as String? ?? '').trim();

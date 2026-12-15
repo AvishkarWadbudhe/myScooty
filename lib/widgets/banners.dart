@@ -361,36 +361,132 @@ class _RoundButton extends StatelessWidget {
   }
 }
 
-/// Semi-abstract street map with a scooter pin, for the parked card.
+/// Real map preview for the parked location, with an illustrated fallback.
 class ParkedMap extends StatelessWidget {
-  const ParkedMap({super.key, this.height = 150});
+  const ParkedMap({super.key, this.height = 170, this.spot});
 
   final double height;
+  final ParkedSpot? spot;
 
   @override
   Widget build(BuildContext context) {
+    final spot = this.spot;
     return ClipRRect(
       borderRadius: BorderRadius.circular(AppShapes.card),
-      child: Container(
+      child: SizedBox(
         height: height,
-        color: context.colors.surfaceContainerHigh,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            CustomPaint(
-              painter: _StreetPainter(
-                road: context.colors.surface,
-                detail: context.colors.outlineVariant.withValues(alpha: 0.35),
-                park: context.colors.primary.withValues(alpha: 0.10),
-                water: context.colors.tertiary.withValues(alpha: 0.14),
+        width: double.infinity,
+        child: spot == null
+            ? _MapFallback(height: height)
+            : Stack(
+                fit: StackFit.expand,
+                children: [
+                  Image.network(
+                    _staticMapUrl(spot.lat, spot.lng),
+                    fit: BoxFit.cover,
+                    filterQuality: FilterQuality.medium,
+                    loadingBuilder: (context, child, progress) {
+                      if (progress == null) return child;
+                      return const _MapFallback();
+                    },
+                    errorBuilder: (context, error, stack) =>
+                        const _MapFallback(),
+                  ),
+                  // Subtle top/bottom scrim so the pin and map read well.
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color(0x12000000),
+                          Color(0x00000000),
+                          Color(0x22000000),
+                        ],
+                        stops: [0.0, 0.45, 1.0],
+                      ),
+                    ),
+                  ),
+                  Align(
+                    alignment: const Alignment(0, -0.18),
+                    child: _Pin(color: context.colors.primary),
+                  ),
+                  Positioned(
+                    right: 10,
+                    bottom: 10,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        'OpenStreetMap',
+                        style: context.text.labelSmall!.copyWith(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+
+  static String _staticMapUrl(double lat, double lng) {
+    final latStr = lat.toStringAsFixed(6);
+    final lngStr = lng.toStringAsFixed(6);
+    // Public OSM static map image (no API key). Centered on parked spot.
+    return 'https://staticmap.openstreetmap.de/staticmap.php'
+        '?center=$latStr,$lngStr'
+        '&zoom=17'
+        '&size=800x400'
+        '&maptype=mapnik'
+        '&markers=$latStr,$lngStr,red-pushpin';
+  }
+}
+
+class _MapFallback extends StatelessWidget {
+  const _MapFallback({this.height});
+  final double? height;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: height,
+      color: context.colors.surfaceContainerHigh,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          CustomPaint(
+            painter: _StreetPainter(
+              road: context.colors.surface,
+              detail: context.colors.outlineVariant.withValues(alpha: 0.35),
+              park: context.colors.primary.withValues(alpha: 0.10),
+              water: context.colors.tertiary.withValues(alpha: 0.14),
+            ),
+          ),
+          Align(
+            alignment: const Alignment(0.08, -0.12),
+            child: _Pin(color: context.colors.primary),
+          ),
+          Positioned(
+            left: 12,
+            bottom: 10,
+            child: Text(
+              'Map preview unavailable',
+              style: context.text.labelSmall!.copyWith(
+                color: context.colors.onSurfaceVariant,
               ),
             ),
-            Align(
-              alignment: const Alignment(0.08, -0.12),
-              child: _Pin(color: context.colors.primary),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

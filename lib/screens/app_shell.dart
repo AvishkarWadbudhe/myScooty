@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import 'home_screen.dart';
@@ -37,24 +38,83 @@ class _AppShellState extends State<AppShell> {
       },
       child: Scaffold(
         extendBody: true,
-        body: IndexedStack(
-          index: _index,
+        body: Column(
           children: [
-            HomeScreen(
-              onOpenNavigate: () => setState(() => _index = 1),
-              onOpenRides: () => setState(() => _index = 2),
-              onOpenScooter: () => setState(() => _index = 4),
+            const _LocationBanner(),
+            Expanded(
+              child: IndexedStack(
+                index: _index,
+                children: [
+                  HomeScreen(
+                    onOpenNavigate: () => setState(() => _index = 1),
+                    onOpenRides: () => setState(() => _index = 2),
+                    onOpenScooter: () => setState(() => _index = 4),
+                  ),
+                  const NavigateScreen(),
+                  const RidesScreen(),
+                  const InsightsScreen(),
+                  const MoreScreen(),
+                ],
+              ),
             ),
-            const NavigateScreen(),
-            const RidesScreen(),
-            const InsightsScreen(),
-            const MoreScreen(),
           ],
         ),
         bottomNavigationBar: _FloatingNav(
           index: _index,
           tabs: _tabs,
           onSelected: (index) => setState(() => _index = index),
+        ),
+      ),
+    );
+  }
+}
+
+class _LocationBanner extends StatelessWidget {
+  const _LocationBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    if (state.locationReady || state.locationSetup == LocationSetup.checking) {
+      return const SizedBox.shrink();
+    }
+    return SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+        child: AppCard(
+          color: context.colors.primaryContainer,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Icon(
+                Icons.location_off,
+                size: 20,
+                color: context.colors.onPrimaryContainer,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  state.locationMessage,
+                  style: context.text.labelMedium!.copyWith(
+                    color: context.colors.onPrimaryContainer,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: state.fixLocation,
+                style: TextButton.styleFrom(
+                  foregroundColor: context.colors.onPrimaryContainer,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                child: Text(
+                  state.locationSetup == LocationSetup.serviceOff
+                      ? 'Turn on'
+                      : 'Allow',
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -47,6 +47,8 @@ class VidaBleService {
     required this.onVehicle,
     required this.onLog,
     required this.onInfo,
+    this.onFrame,
+    this.onStats,
     this.onButton,
   });
 
@@ -61,6 +63,13 @@ class VidaBleService {
   final void Function(VehicleStatus status) onVehicle;
   final void Function(String line) onLog;
   final void Function(Map<String, String> info) onInfo;
+
+  /// Every GATT frame read, written or notified, plus subscribe milestones.
+  /// Raw bytes are copied so callers can keep them after the BLE callback ends.
+  final void Function(BleFrame frame)? onFrame;
+
+  /// Latest raw frame for each stats tag, including decoded BMS tag 1.
+  final void Function(int tag, List<int> bytes)? onStats;
   final void Function(String action)? onButton;
 
   final _scanController = StreamController<List<DiscoveredScooter>>.broadcast();
@@ -78,6 +87,11 @@ class VidaBleService {
   Timer? _phoneTimer;
   Timer? _heartbeatWatchdog;
   Timer? _reconnectTimer;
+  Timer? _testCueTimer;
+  Timer? _statsProbeTimer;
+  Timer? _mediaRefreshTimer;
+  final List<Timer> _statsProbeSteps = [];
+  final Set<int> _seenStatsTags = {};
   bool _ready = false;
   bool _disconnectingByUser = false;
   String? _deviceName;
@@ -89,7 +103,9 @@ class VidaBleService {
 
   // Phone cues for the cluster.
   CallPhase _call = CallPhase.idle;
+  DateTime? _callStartedAt;
   int _callDurationS = 0;
+  MediaState? _activeMedia;
   int _batteryBars = 3;
   int _signal = 4;
   int _unread = 0;
@@ -98,6 +114,46 @@ class VidaBleService {
   Stream<List<DiscoveredScooter>> get scanResults => _scanController.stream;
   bool get isBusy => _ready;
   bool get scanning => FlutterBluePlus.isScanningNow;
+
+  void _frame(
+    BleFrameDirection direction,
+    Guid uuid,
+    List<int> bytes, {
+    String detail = '',
+    bool isError = false,
+  }) {
+    onFrame?.call(
+      BleFrame(
+        at: DateTime.now(),
+        direction: direction,
+        label: VidaUuids.label(uuid),
+        bytes: List<int>.from(bytes),
+        detail: detail,
+        isError: isError,
+      ),
+    );
+  }
+
+  void _event(String label, {bool isError = false}) {
+    onFrame?.call(
+      BleFrame(
+        at: DateTime.now(),
+        direction: BleFrameDirection.event,
+        label: label,
+        isError: isError,
+      ),
+    );
+  }
+
+  /// The info frame carries the IMEI in bytes 0–14 and VIN in 15–31. Those are
+  /// never written to the log, even in raw-frame mode.
+  List<int> _redactInfo(List<int> bytes) {
+    final copy = List<int>.from(bytes);
+    for (var i = 0; i < copy.length && i < 32; i++) {
+      copy[i] = 0;
+    }
+    return copy;
+  }
 
   Future<bool> ensureAdapter() async {
     try {
@@ -322,6 +378,10 @@ class VidaBleService {
           _characteristics[characteristic.uuid] = characteristic;
         }
       }
+      _event(
+        'Services discovered · ${services.length} services, '
+        '${_characteristics.length} characteristics',
+      );
       if (!_characteristics.containsKey(VidaUuids.vehicleState) &&
           !_characteristics.containsKey(VidaUuids.statsFrames)) {
         throw StateError('Not a Vida TCU');
@@ -331,8 +391,10 @@ class VidaBleService {
       final heartbeat = _characteristics[VidaUuids.tcuHeartbeat];
       if (heartbeat != null) {
         await heartbeat.setNotifyValue(true);
+        _event('Subscribe ${VidaUuids.label(VidaUuids.tcuHeartbeat)}');
         _valueSubs.add(
           heartbeat.onValueReceived.listen((value) {
+            _frame(BleFrameDirection.rx, VidaUuids.tcuHeartbeat, value);
             _heartbeatWatchdog?.cancel();
             _heartbeatWatchdog = Timer(
               const Duration(seconds: 30),
@@ -347,8 +409,24 @@ class VidaBleService {
       if (infoChar != null) {
         try {
           final value = await infoChar.read();
-          onInfo(_parseInfo(value));
+          final info = _parseInfo(value);
+          _frame(
+            BleFrameDirection.rx,
+            VidaUuids.info,
+            _redactInfo(value),
+            detail:
+                'fw ${info['Firmware'] ?? '?'} · '
+                'hw ${info['Hardware'] ?? '?'} · IMEI/VIN redacted',
+          );
+          onInfo(info);
         } catch (error) {
+          _frame(
+            BleFrameDirection.rx,
+            VidaUuids.info,
+            const <int>[],
+            detail: 'read failed: $error',
+            isError: true,
+          );
           onLog('TCU info read failed: $error');
         }
       }
@@ -359,13 +437,31 @@ class VidaBleService {
       final state = _characteristics[VidaUuids.vehicleState];
       if (state != null) {
         await state.setNotifyValue(true);
+        _event('Subscribe ${VidaUuids.label(VidaUuids.vehicleState)}');
         _valueSubs.add(
           state.onValueReceived.listen((value) {
-            onVehicle(decodeVidaVehicleState(value));
+            final decoded = decodeVidaVehicleState(value);
+            _frame(
+              BleFrameDirection.rx,
+              VidaUuids.vehicleState,
+              value,
+              detail:
+                  'ignition=${decoded.ignitionOn} '
+                  'lock=${decoded.handleLocked} '
+                  'limit=${decoded.speedLimitKmh ?? '?'}km/h',
+            );
+            onVehicle(decoded);
           }),
         );
         try {
-          onVehicle(decodeVidaVehicleState(await state.read()));
+          final value = await state.read();
+          _frame(
+            BleFrameDirection.rx,
+            VidaUuids.vehicleState,
+            value,
+            detail: 'initial read',
+          );
+          onVehicle(decodeVidaVehicleState(value));
         } catch (_) {}
       }
       _queueWrite(VidaUuids.phoneOs, const [1]);
@@ -373,6 +469,7 @@ class VidaBleService {
       final stats = _characteristics[VidaUuids.statsFrames];
       if (stats != null) {
         await stats.setNotifyValue(true);
+        _event('Subscribe ${VidaUuids.label(VidaUuids.statsFrames)}');
         _valueSubs.add(stats.onValueReceived.listen(_onStatsFrame));
       }
       _queueWrite(VidaUuids.statsRequest, vidaStatsSubscribe(1, 200));
@@ -381,8 +478,16 @@ class VidaBleService {
       if (handlebar != null) {
         try {
           await handlebar.setNotifyValue(true, forceIndications: true);
+          _event('Subscribe ${VidaUuids.label(VidaUuids.handlebar)}');
           _valueSubs.add(handlebar.onValueReceived.listen(_onHandlebar));
         } catch (error) {
+          _frame(
+            BleFrameDirection.event,
+            VidaUuids.handlebar,
+            const <int>[],
+            detail: 'subscribe failed: $error',
+            isError: true,
+          );
           onLog('Handlebar subscription failed: $error');
         }
       }
@@ -391,6 +496,8 @@ class VidaBleService {
       onLink(LinkPhase.ready, deviceName: _deviceName);
       onLog('Scooter connected');
       _startPhoneTimer();
+      _startMediaRefresh();
+      _startStatsProbe();
       return true;
     } catch (error) {
       onLog('Connection failed: $error');
@@ -413,7 +520,9 @@ class VidaBleService {
     final wasReady = _ready;
     _ready = false;
     _phoneTimer?.cancel();
+    _mediaRefreshTimer?.cancel();
     _heartbeatWatchdog?.cancel();
+    _stopStatsProbe();
     _valueSubs.clear();
     _characteristics.clear();
     if (wasReady) {
@@ -447,7 +556,9 @@ class VidaBleService {
     _disconnectingByUser = userInitiated;
     _reconnectTimer?.cancel();
     _phoneTimer?.cancel();
+    _mediaRefreshTimer?.cancel();
     _heartbeatWatchdog?.cancel();
+    _stopStatsProbe();
     for (final sub in _valueSubs) {
       await sub.cancel();
     }
@@ -497,8 +608,41 @@ class VidaBleService {
     _queueWrite(VidaUuids.caller, vidaCaller(caller ?? ''), attempts: 1);
   }
 
+  /// Mirrors a call notification to the cluster immediately, not just on the
+  /// next 1 Hz status tick.
+  void setCallState(CallState call) {
+    if (!_ready) return;
+    _call = call.phase;
+    if (call.phase == CallPhase.ringing || call.phase == CallPhase.active) {
+      _activeMedia = null;
+    }
+    _callStartedAt = call.phase == CallPhase.active ? DateTime.now() : null;
+    _callDurationS = call.phase == CallPhase.active
+        ? call.durationS(DateTime.now())
+        : 0;
+    _queueWrite(
+      VidaUuids.caller,
+      vidaCaller(call.inCall ? call.name : ''),
+      attempts: 1,
+    );
+    _queueWrite(
+      VidaUuids.phoneStatus,
+      vidaPhoneStatus(
+        now: DateTime.now(),
+        batteryBars: _batteryBars,
+        signalLevel: _signal,
+        call: _call,
+        callDurationS: _callDurationS,
+        unread: _unread,
+        missedCalls: _missed,
+      ),
+      attempts: 1,
+    );
+  }
+
   void sendMusic(MediaState? media) {
     if (!_ready) return;
+    _activeMedia = media;
     if (media == null) {
       _queueWrite(VidaUuids.song, List<int>.filled(28, 0), attempts: 2);
       _queueWrite(
@@ -523,14 +667,65 @@ class VidaBleService {
     );
   }
 
+  /// Keeps every stats tag fresh. The BMS stream is continuous; the other tags
+  /// are one-shot requests repeated every ten seconds so a new log contains all
+  /// of them within the fifteen-second window the rider asked for.
+  void _startStatsProbe() {
+    _stopStatsProbe();
+    _probeAllStats();
+    _statsProbeTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _probeAllStats(),
+    );
+  }
+
+  void _stopStatsProbe() {
+    _statsProbeTimer?.cancel();
+    _statsProbeTimer = null;
+    for (final timer in _statsProbeSteps) {
+      timer.cancel();
+    }
+    _statsProbeSteps.clear();
+  }
+
+  void _probeAllStats() {
+    if (!_ready) return;
+    _statsProbeSteps.clear();
+    // Tag 1 is the live battery stream. A 200 ms period matches what the TCU
+    // already sends; the explicit request also restarts a stalled stream.
+    _queueWrite(VidaUuids.statsRequest, vidaStatsSubscribe(1, 200));
+    var delay = 100;
+    for (final tag in VidaStatsTags.all.where((tag) => tag != 1)) {
+      _statsProbeSteps.add(
+        Timer(Duration(milliseconds: delay), () {
+          if (_ready) {
+            _queueWrite(VidaUuids.statsRequest, vidaStatsSubscribe(tag, 0));
+          }
+        }),
+      );
+      delay += 100;
+    }
+    // 0x0105 only notified seven times in the captured three-minute log.
+    // A read after the subscription burst keeps ignition/mode/limit fresh.
+    _statsProbeSteps.add(
+      Timer(Duration(milliseconds: delay + 300), () {
+        if (_ready) _queueRead(VidaUuids.vehicleState);
+      }),
+    );
+  }
+
   void _startPhoneTimer() {
     _phoneTimer?.cancel();
     _phoneTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!_ready) return;
+      final now = DateTime.now();
+      if (_call == CallPhase.active && _callStartedAt != null) {
+        _callDurationS = now.difference(_callStartedAt!).inSeconds;
+      }
       _queueWrite(
         VidaUuids.phoneStatus,
         vidaPhoneStatus(
-          now: DateTime.now(),
+          now: now,
           batteryBars: _batteryBars,
           signalLevel: _signal,
           call: _call,
@@ -543,19 +738,51 @@ class VidaBleService {
     });
   }
 
+  /// Some clusters only show a song while it is being refreshed. Repeat the
+  /// last active media frame at a slow cadence; this is harmless on firmware
+  /// that keeps it without a refresh.
+  void _startMediaRefresh() {
+    _mediaRefreshTimer?.cancel();
+    _mediaRefreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (!_ready ||
+          _activeMedia == null ||
+          _call == CallPhase.ringing ||
+          _call == CallPhase.active) {
+        return;
+      }
+      sendMusic(_activeMedia);
+    });
+  }
+
   // ---------------------------------------------------------------- ingestion
 
   void _onStatsFrame(List<int> value) {
+    if (value.isEmpty) return;
+    final tag = value.first;
     final frame = decodeVidaBms(value);
-    if (frame == null) {
-      onLog('Stats ${value.isEmpty ? '?' : value.first}: ${value.length} B');
-      return;
+    onStats?.call(tag, List<int>.from(value));
+    _frame(
+      BleFrameDirection.rx,
+      VidaUuids.statsFrames,
+      value,
+      detail: VidaStatsTags.summary(tag, value),
+    );
+    if (_seenStatsTags.add(tag)) {
+      onLog('Stats ${VidaStatsTags.label(tag)} · ${value.length} bytes');
     }
-    onBattery(batteryFromFrame(frame, DateTime.now()));
+    if (frame != null) onBattery(batteryFromFrame(frame, DateTime.now()));
   }
 
   void _onHandlebar(List<int> value) {
-    if (value.length < 3) return;
+    if (value.length < 3) {
+      _frame(
+        BleFrameDirection.rx,
+        VidaUuids.handlebar,
+        value,
+        detail: 'short frame',
+      );
+      return;
+    }
     final now = DateTime.now();
     if (_lastButtonAt != null &&
         now.difference(_lastButtonAt!) < const Duration(milliseconds: 300) &&
@@ -566,6 +793,12 @@ class VidaBleService {
     _lastButtonAt = now;
     _lastButtonFrame = List<int>.from(value);
     final action = decodeHandlebar(value);
+    _frame(
+      BleFrameDirection.rx,
+      VidaUuids.handlebar,
+      value,
+      detail: action == null ? 'no button decoded' : 'button: $action',
+    );
     if (action != null) onButton?.call(action);
   }
 
@@ -591,21 +824,243 @@ class VidaBleService {
   void _queueWrite(Guid uuid, List<int> data, {int attempts = 3}) {
     final characteristic = _characteristics[uuid];
     if (characteristic == null) return;
+    final payload = List<int>.from(data);
+    _frame(
+      BleFrameDirection.tx,
+      uuid,
+      payload,
+      detail: attempts > 1 ? 'queued · up to $attempts attempts' : '',
+    );
     _writeChain = _writeChain.then((_) async {
       for (var attempt = 0; attempt < attempts; attempt++) {
         try {
-          await characteristic.write(data, timeout: 5);
+          await characteristic.write(payload, timeout: 5);
           return;
         } catch (error) {
           if (attempt == attempts - 1) {
-            onLog('Write ${uuid.str.substring(4, 8)} failed: $error');
+            _frame(
+              BleFrameDirection.tx,
+              uuid,
+              payload,
+              detail: 'write failed: $error',
+              isError: true,
+            );
+            onLog('Write ${VidaUuids.label(uuid)} failed: $error');
           }
         }
       }
     });
   }
 
+  /// Serialised GATT read. Stats and vehicle state are notify-only in the
+  /// wild, so a periodic read is used as a freshness fallback.
+  void _queueRead(Guid uuid, {String detail = 'periodic refresh'}) {
+    final characteristic = _characteristics[uuid];
+    if (characteristic == null) return;
+    _writeChain = _writeChain.then((_) async {
+      try {
+        final value = await characteristic.read(timeout: 5);
+        _frame(BleFrameDirection.rx, uuid, value, detail: detail);
+        if (uuid == VidaUuids.vehicleState) {
+          final decoded = decodeVidaVehicleState(value);
+          if (decoded.odometerKm != null || decoded.speedLimitKmh != null) {
+            onVehicle(decoded);
+          }
+        }
+      } catch (error) {
+        _frame(
+          BleFrameDirection.rx,
+          uuid,
+          const <int>[],
+          detail: 'read failed: $error',
+          isError: true,
+        );
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- diagnostics
+
+  /// Manual TCU info read used by the communication-log screen.
+  Future<void> readInfo() async {
+    final infoChar = _characteristics[VidaUuids.info];
+    if (infoChar == null) {
+      onLog('TCU info is not available on this link');
+      return;
+    }
+    try {
+      final value = await infoChar.read();
+      final info = _parseInfo(value);
+      _frame(
+        BleFrameDirection.rx,
+        VidaUuids.info,
+        _redactInfo(value),
+        detail:
+            'manual read · fw ${info['Firmware'] ?? '?'} · '
+            'IMEI/VIN redacted',
+      );
+      onInfo(info);
+    } catch (error) {
+      _frame(
+        BleFrameDirection.rx,
+        VidaUuids.info,
+        const <int>[],
+        detail: 'manual read failed: $error',
+        isError: true,
+      );
+      onLog('TCU info read failed: $error');
+    }
+  }
+
+  /// Asks the TCU for every stats tag; the BMS keeps streaming at 200 ms.
+  Future<void> requestStats() async {
+    if (!_ready) {
+      onLog('Connect the scooter first');
+      return;
+    }
+    _probeAllStats();
+    onLog('All stats requested');
+  }
+
+  /// Sends a heartbeat reply by hand, useful when checking the link.
+  Future<void> sendHeartbeat() async {
+    if (!_ready) {
+      onLog('Connect the scooter first');
+      return;
+    }
+    _queueWrite(VidaUuids.phoneHeartbeat, const [0, 1], attempts: 1);
+    onLog('Heartbeat sent');
+  }
+
+  /// Sends a short sample call to the cluster, then clears it. Only writes the
+  /// same plaintext frames the app uses during a real call.
+  Future<void> sendTestCall() async {
+    if (!_ready) {
+      onLog('Connect the scooter first');
+      return;
+    }
+    // Keep the 1 Hz status frame in the ringing state too. Otherwise the next
+    // periodic write clears the call bit before the cluster can show it.
+    _call = CallPhase.ringing;
+    _callStartedAt = null;
+    _callDurationS = 0;
+    _queueWrite(VidaUuids.caller, vidaCaller('Test call'), attempts: 1);
+    _queueWrite(
+      VidaUuids.phoneStatus,
+      vidaPhoneStatus(
+        now: DateTime.now(),
+        batteryBars: _batteryBars,
+        signalLevel: _signal,
+        call: CallPhase.ringing,
+      ),
+      attempts: 1,
+    );
+    onLog('Test call sent to the cluster');
+    _resetTestCues(clearNav: false, clearMusic: false);
+  }
+
+  /// Sends a short sample turn to the cluster, then clears it.
+  Future<void> sendTestNavigation() async {
+    if (!_ready) {
+      onLog('Connect the scooter first');
+      return;
+    }
+    _queueWrite(
+      VidaUuids.nav,
+      vidaNavFrame(
+        NavPreview(
+          active: true,
+          maneuver: Maneuver.right,
+          distanceM: 200,
+          road: 'Test road',
+        ),
+      ),
+      attempts: 1,
+    );
+    onLog('Test navigation sent to the cluster');
+    _resetTestCues(clearCall: false, clearMusic: false);
+  }
+
+  /// Sends a short sample song to the cluster, then clears it.
+  Future<void> sendTestMusic() async {
+    if (!_ready) {
+      onLog('Connect the scooter first');
+      return;
+    }
+    _activeMedia = MediaState(
+      title: 'Test song',
+      artist: 'MyScooty',
+      playing: true,
+      duration: const Duration(minutes: 3),
+      onScooter: true,
+    );
+    _queueWrite(VidaUuids.song, vidaSong('Test song', 'MyScooty'), attempts: 1);
+    _queueWrite(
+      VidaUuids.musicState,
+      vidaMusicState(playing: true, progressPercent: 10),
+      attempts: 1,
+    );
+    onLog('Test song sent to the cluster');
+    _resetTestCues(clearCall: false, clearNav: false);
+  }
+
+  /// Clears any sample cues left on the display.
+  void clearTestCues() {
+    if (!_ready) {
+      onLog('Connect the scooter first');
+      return;
+    }
+    _resetTestCues();
+    onLog('Cluster cues cleared');
+  }
+
+  void _resetTestCues({
+    bool clearCall = true,
+    bool clearNav = true,
+    bool clearMusic = true,
+  }) {
+    _testCueTimer?.cancel();
+    _testCueTimer = Timer(const Duration(seconds: 6), () {
+      if (!_ready) return;
+      if (clearCall) {
+        _call = CallPhase.idle;
+        _callStartedAt = null;
+        _callDurationS = 0;
+        _queueWrite(VidaUuids.caller, vidaCaller(''), attempts: 1);
+        _queueWrite(
+          VidaUuids.phoneStatus,
+          vidaPhoneStatus(
+            now: DateTime.now(),
+            batteryBars: _batteryBars,
+            signalLevel: _signal,
+          ),
+          attempts: 1,
+        );
+      }
+      if (clearNav) {
+        _queueWrite(
+          VidaUuids.nav,
+          vidaNavFrame(const NavPreview(active: false)),
+          attempts: 1,
+        );
+      }
+      if (clearMusic) {
+        _activeMedia = null;
+        _queueWrite(VidaUuids.song, List<int>.filled(28, 0), attempts: 1);
+        _queueWrite(
+          VidaUuids.musicState,
+          vidaMusicState(playing: false, sessionActive: false),
+          attempts: 1,
+        );
+      }
+      onLog('Test cue cleared');
+    });
+  }
+
   Future<void> dispose() async {
+    _testCueTimer?.cancel();
+    _mediaRefreshTimer?.cancel();
+    _stopStatsProbe();
     await disconnect(userInitiated: true, quiet: true);
     await stopScan();
     await _scanController.close();

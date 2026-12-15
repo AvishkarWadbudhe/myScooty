@@ -6,21 +6,30 @@ import '../theme/app_theme.dart';
 import 'charts.dart';
 
 /// Provides the app state to every widget without an extra package.
-class AppScope extends InheritedNotifier<AppState> {
-  const AppScope({super.key, required AppState state, required super.child})
-    : super(notifier: state);
+///
+/// This is a plain [InheritedWidget] rather than an [InheritedNotifier]:
+/// [MyScootyApp] already rebuilds from the same notifier, and two listeners on
+/// one [ChangeNotifier] can notify stale dependents while the tree is being
+/// replaced.
+class AppScope extends InheritedWidget {
+  const AppScope({super.key, required this.state, required super.child});
+
+  final AppState state;
 
   static AppState of(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<AppScope>();
     assert(scope != null, 'AppScope is missing above this widget');
-    return scope!.notifier!;
+    return scope!.state;
   }
 
   static AppState read(BuildContext context) {
     final scope = context.getInheritedWidgetOfExactType<AppScope>();
     assert(scope != null, 'AppScope is missing above this widget');
-    return scope!.notifier!;
+    return scope!.state;
   }
+
+  @override
+  bool updateShouldNotify(AppScope oldWidget) => true;
 }
 
 class Pressable extends StatefulWidget {

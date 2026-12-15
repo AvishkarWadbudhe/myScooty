@@ -65,7 +65,8 @@ class TrackBounds {
 // ---------------------------------------------------------------- range
 
 abstract final class RangeModel {
-  static const double defaultKmPerPercent = 1.12;
+  /// The scooter shows 99 km in Eco at 100%, so Eco is 0.99 km/%.
+  static const double defaultKmPerPercent = 0.99;
   static const double minKmPerPercent = 0.70;
   static const double maxKmPerPercent = 1.60;
   static const double minRideKm = 3.0;
@@ -87,7 +88,10 @@ class LearnedEfficiency {
 LearnedEfficiency learnEfficiency(List<Ride> rides) {
   final qualifying = rides.where((ride) {
     final used = ride.batteryUsed;
-    return ride.distanceM >= RangeModel.minRideKm * 1000 &&
+    // Rides saved before modes were recorded must not overwrite the calibrated
+    // baseline; new rides always carry the mode reported by the scooter.
+    return ride.mode != null &&
+        ride.distanceM >= RangeModel.minRideKm * 1000 &&
         used != null &&
         used >= RangeModel.minUsedPoints;
   }).toList()..sort((a, b) => a.start.compareTo(b.start));
@@ -96,7 +100,11 @@ LearnedEfficiency learnEfficiency(List<Ride> rides) {
   var count = 0;
   for (final ride in qualifying) {
     final used = ride.batteryUsed!;
-    final sample = RangeModel.clamp(ride.distanceM / 1000 / used);
+    // Normalise a Ride/Sport ride to its Eco-equivalent km/% so fast rides do
+    // not drag the shared baseline down.
+    final sample = RangeModel.clamp(
+      ride.distanceM / 1000 / used / ride.mode!.rangeFactor,
+    );
     value = count == 0 ? sample : value + RangeModel.alpha * (sample - value);
     count++;
   }

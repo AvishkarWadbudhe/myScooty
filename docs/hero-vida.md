@@ -74,6 +74,7 @@ heartbeat for 30 s means the link is gone.
 | 40–52 | Part number (ASCII) |
 
 MyScooty shows firmware, hardware and protocol in Diagnostics and never logs the IMEI or VIN.
+The Communication log redacts bytes 0–31 of this frame even when raw-frame capture is on.
 
 ## Vehicle state (0x0105), 6 bytes
 
@@ -94,9 +95,9 @@ about twice a second and period 0 returns one frame. Frames arrive on `0x0402` w
 byte 0.
 
 Tags seen: 1 BMS, 2 dynamics, 3 static, 4 EV faults, 5 motor controller, 6 temperature, 7 GNSS,
-8 IMU, 9 alerts, 10 network, 11 ECU, 12 ICE faults, 13 status. Only tag 1 is decoded. Diagnostics
-(and an automatic probe 10 s after connecting) request the others once and log their raw bytes,
-so fields such as the scooter's own range estimate can be identified later.
+8 IMU, 9 alerts, 10 network, 11 ECU, 12 ICE faults, 13 status. Only tag 1 is decoded; all tags are
+requested immediately on connect and again every 10 s, so a fresh log contains every tag within
+15 s. The communication log keeps the latest raw frame for each tag and labels it by tag.
 
 ### BMS frame (tag 1), 26 bytes
 
@@ -107,15 +108,22 @@ so fields such as the scooter's own range estimate can be identified later.
 | 3–4 | Scooter state of charge (average of both packs) | % × 100 |
 | 5–6 | Scooter temperature | (°C + 40) × 100 |
 | 7, 8 (high nibble) | Charge time (12 bits) | not decoded |
-| 8 (low nibble) | BMS status | 4 = drive, 0/2 = standby, others transient |
+| 8 (low nibble) | BMS status | 4 = drive, 0/2 = standby, 1 = charging; 3 and 0xE are transient |
 | 9 | Pack 1 status (high nibble), pack 2 status (low nibble) | as above |
+
+The cluster's charging badge is not reliable from a single status frame: a captured drive frame had
+status `0x54`/`0x44` (4 and a transient 0xE) with a nonzero charge-time field. MyScooty only treats
+status 1 as charging after it repeats in two consecutive frames, and also infers charging from a
+sustained SOC rise while stationary. Single-frame status 3 blips never start a charging session.
 | 10–17 | Pack 1: health, charge, energy, temperature | as above |
 | 18–25 | Pack 2: health, charge, energy, temperature | as above |
 
 The scale is detected from the data and latched per scooter (`BmsDecoder`): percentages are
 raw ÷ 100 and temperatures raw ÷ 100 − 40 °C on the VX2. Pack 1 sometimes sends raw `0x0028`
 (−39.6 °C) as a placeholder; temperatures below −30 °C are dropped. Range is estimated in the app
-(charge × learned km per %), because no range field has been identified yet.
+(charge × learned km per %), because no range field has been identified yet. The starting baseline
+matches the scooter's display at full charge — 99 km Eco, 70 km Ride and 60 km Sport — and rides
+learned in faster modes are normalised back to the Eco baseline.
 
 ## Cluster channel (service three)
 
@@ -139,7 +147,10 @@ become `_` (caller, road) or are removed (music).
 | 5 | 0–3 / 4–7 | Unread messages / missed calls (0–15 each) |
 | 6–7 | — | Call duration in seconds (only while active) |
 
-This frame is what makes the cluster show the phone as connected and keeps its clock in sync.
+This frame is what makes the cluster show the phone as connected and keeps its clock in sync. The
+cluster can overwrite a call's ring/active state with the next 1 Hz frame, so a new call notification
+writes `0x0302` and `0x0301` immediately and keeps the call bits in the periodic frame until the call
+ends.
 
 ### Caller (0x0302), 14 bytes
 
@@ -181,7 +192,11 @@ wording that fits the same width budget); byte 7 (next turn symbol) stays straig
 ### Music state (0x0304), 3 bytes
 
 Byte 0: volume 0–10 in bits 3–6, bit 7 = 0 while playing. Byte 1: track progress in percent.
-Byte 2 bit 0: a media session is active. Not sent during calls.
+Byte 2 bit 0: a media session is active. Not sent during calls. Android's media notifications often
+arrive without a media-session token, so the notification's title/artist are used as a fallback,
+active media sessions are queried when no transport notification exists, and the last song is
+refreshed every 10 s; a paused or removed session clears both. The communication log records each
+phone cue as an event (kind and state only, never the caller name or song title).
 
 ### Song (0x0305), 28 bytes
 

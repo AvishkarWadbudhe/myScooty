@@ -136,6 +136,212 @@ class Storage {
 
   double get defaultKmPerPercent => 1.12;
 
+  // ---------------------------------------------------------------- backup
+
+  static const backupFormat = 'myscooty-backup';
+  static const backupVersion = 1;
+
+  /// A portable, human-readable backup. Bluetooth PINs are deliberately left
+  /// out; pairing data stays on the device this backup was created on.
+  String exportBackupJson() {
+    final payload = <String, Object?>{
+      'format': backupFormat,
+      'version': backupVersion,
+      'exportedAt': DateTime.now().toIso8601String(),
+      'data': {
+        'rides': rides.map((ride) => ride.toJson()).toList(),
+        'chargingSessions': chargingSessions
+            .map((session) => session.toJson())
+            .toList(),
+        'parkedSpot': parkedSpot?.toJson(),
+        'settings': _backupSettings(),
+      },
+    };
+    return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  Map<String, Object?> _backupSettings() {
+    return {
+      'onboarding_done': onboardingDone,
+      'active_scooter': activeScooterId,
+      'scooters': scooters.map(_scooterBackupJson).toList(),
+      'features_off': disabledFeatures.map((f) => f.name).toList(),
+      'alerts_off': disabledAlerts.map((a) => a.name).toList(),
+      'display_setup_done': displaySetupDone,
+      'charge_target': chargeTarget,
+      'theme_mode': themeMode.name,
+      'accent_theme': accentTheme.name,
+      'gradient_theme': gradients,
+      'ride_mode_override': rideModeOverride,
+      'odometer_base_km': odometerBaseKm,
+      'odometer_base_at': odometerBaseAt,
+    };
+  }
+
+  static Map<String, Object?> _scooterBackupJson(SavedScooter scooter) {
+    final json = scooter.toJson();
+    json.remove('pin');
+    return json;
+  }
+
+  /// Restores a backup written by [exportBackupJson]. Missing sections are
+  /// left alone; malformed ones are rejected before any change is written to
+  /// local storage.
+  Future<void> importBackupJson(String raw) async {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) {
+      throw const FormatException('This is not a MyScooty backup');
+    }
+    final root = decoded.cast<String, Object?>();
+    if (root['format'] != backupFormat) {
+      throw const FormatException('This is not a MyScooty backup');
+    }
+    final version = root['version'];
+    if (version is! int || version < 1 || version > backupVersion) {
+      throw const FormatException('Unsupported backup version');
+    }
+    final data = (root['data'] as Map?)?.cast<String, Object?>() ?? const {};
+    final settings =
+        (data['settings'] as Map?)?.cast<String, Object?>() ?? const {};
+
+    final existingPins = <String, String?>{
+      for (final scooter in scooters) scooter.id: scooter.pin,
+    };
+
+    List<Ride>? restoredRides;
+    if (data.containsKey('rides')) {
+      restoredRides = _mapList(
+        data['rides'],
+        'rides',
+      ).map((e) => Ride.fromJson(e)).toList();
+    }
+    List<ChargingSession>? restoredSessions;
+    if (data.containsKey('chargingSessions')) {
+      restoredSessions = _mapList(
+        data['chargingSessions'],
+        'chargingSessions',
+      ).map((e) => ChargingSession.fromJson(e)).toList();
+    }
+    ParkedSpot? restoredParked;
+    var hasParkedSpot = false;
+    if (data.containsKey('parkedSpot')) {
+      hasParkedSpot = true;
+      final spot = data['parkedSpot'];
+      if (spot != null) {
+        if (spot is! Map) {
+          throw const FormatException('Invalid parked location in backup');
+        }
+        restoredParked = ParkedSpot.fromJson(spot.cast<String, Object?>());
+      }
+    }
+
+    bool? onboarding;
+    String? activeScooter;
+    var hasActiveScooter = false;
+    List<SavedScooter>? restoredScooters;
+    Set<Feature>? restoredFeatures;
+    Set<AppAlert>? restoredAlerts;
+    bool? displaySetup;
+    int? chargeTargetValue;
+    AppThemeMode? restoredTheme;
+    AccentTheme? restoredAccent;
+    bool? restoredGradients;
+    String? restoredRideMode;
+    var hasRideMode = false;
+    double? odometerKm;
+    int? odometerAt;
+
+    if (settings.containsKey('onboarding_done')) {
+      onboarding = settings['onboarding_done'] as bool? ?? false;
+    }
+    if (settings.containsKey('active_scooter')) {
+      hasActiveScooter = true;
+      activeScooter = settings['active_scooter'] as String?;
+    }
+    if (settings.containsKey('scooters')) {
+      restoredScooters = _mapList(settings['scooters'], 'scooters').map((e) {
+        final scooter = SavedScooter.fromJson(e);
+        return scooter.copyWith(pin: existingPins[scooter.id]);
+      }).toList();
+    }
+    if (settings.containsKey('features_off')) {
+      restoredFeatures = _names(settings['features_off'], Feature.values);
+    }
+    if (settings.containsKey('alerts_off')) {
+      restoredAlerts = _names(settings['alerts_off'], AppAlert.values);
+    }
+    if (settings.containsKey('display_setup_done')) {
+      displaySetup = settings['display_setup_done'] as bool? ?? false;
+    }
+    if (settings.containsKey('charge_target')) {
+      chargeTargetValue = (settings['charge_target'] as num?)?.toInt();
+    }
+    if (settings.containsKey('theme_mode')) {
+      final raw = settings['theme_mode'] as String?;
+      restoredTheme = AppThemeMode.values.firstWhere(
+        (value) => value.name == raw,
+        orElse: () => AppThemeMode.system,
+      );
+    }
+    if (settings.containsKey('accent_theme')) {
+      final raw = settings['accent_theme'] as String?;
+      restoredAccent = AccentTheme.values.firstWhere(
+        (value) => value.name == raw,
+        orElse: () => AccentTheme.ember,
+      );
+    }
+    if (settings.containsKey('gradient_theme')) {
+      restoredGradients = settings['gradient_theme'] as bool? ?? true;
+    }
+    if (settings.containsKey('ride_mode_override')) {
+      hasRideMode = true;
+      restoredRideMode = settings['ride_mode_override'] as String?;
+    }
+    if (settings.containsKey('odometer_base_km')) {
+      odometerKm = (settings['odometer_base_km'] as num?)?.toDouble();
+    }
+    if (settings.containsKey('odometer_base_at')) {
+      odometerAt = (settings['odometer_base_at'] as num?)?.toInt();
+    }
+
+    if (restoredRides != null) await setRides(restoredRides);
+    if (restoredSessions != null) await setChargingSessions(restoredSessions);
+    if (hasParkedSpot) await setParkedSpot(restoredParked);
+    if (onboarding != null) await setOnboardingDone(onboarding);
+    if (hasActiveScooter) await setActiveScooterId(activeScooter);
+    if (restoredScooters != null) await setScooters(restoredScooters);
+    if (restoredFeatures != null) await setDisabledFeatures(restoredFeatures);
+    if (restoredAlerts != null) await setDisabledAlerts(restoredAlerts);
+    if (displaySetup != null) await setDisplaySetupDone(displaySetup);
+    if (chargeTargetValue != null) await setChargeTarget(chargeTargetValue);
+    if (restoredTheme != null) await setThemeMode(restoredTheme);
+    if (restoredAccent != null) await setAccentTheme(restoredAccent);
+    if (restoredGradients != null) await setGradients(restoredGradients);
+    if (hasRideMode) await setRideModeOverride(restoredRideMode);
+    if (odometerKm != null && odometerAt != null) {
+      await setOdometerBase(
+        odometerKm,
+        DateTime.fromMillisecondsSinceEpoch(odometerAt),
+      );
+    }
+  }
+
+  static List<Map<String, Object?>> _mapList(Object? value, String field) {
+    final list = value as List?;
+    if (list == null) throw FormatException('Invalid $field in backup');
+    return list.map((entry) {
+      if (entry is! Map) throw FormatException('Invalid $field in backup');
+      return entry.cast<String, Object?>();
+    }).toList();
+  }
+
+  static Set<T> _names<T extends Enum>(Object? value, List<T> values) {
+    final list = value as List?;
+    if (list == null) throw const FormatException('Invalid settings in backup');
+    final names = list.map((e) => e as String? ?? '').toSet();
+    return values.where((value) => names.contains(value.name)).toSet();
+  }
+
   // ---------------------------------------------------------------- appearance
 
   AppThemeMode get themeMode {

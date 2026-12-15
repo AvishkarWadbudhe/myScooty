@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../logic/ble_address.dart';
 import '../logic/ride_math.dart';
@@ -10,6 +12,10 @@ import '../services/nav_bridge.dart';
 import '../services/ride_tracker.dart';
 import '../services/storage.dart';
 import '../services/vida_ble_service.dart';
+import '../services/vida_protocol.dart';
+
+/// Why location recording is unavailable, if it is.
+enum LocationSetup { checking, ready, permissionOff, serviceOff }
 
 /// The single app-wide state object. Screens read values from here and call
 /// actions here.
@@ -21,7 +27,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   late final RideTracker _tracker;
   final NavBridge _navBridge = NavBridge();
   Timer? _timer;
-  StreamSubscription<NavPreview>? _navSub;
+  StreamSubscription<PhoneEvent>? _phoneSub;
 
   static Future<AppState> create() async {
     final storage = await Storage.open();
@@ -105,13 +111,42 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   final List<String> _logLines = [];
   List<String> get logLines => List.unmodifiable(_logLines);
+
+  /// Raw app ↔ scooter traffic plus app milestones for the diagnostics screen.
+  static const maxFrames = 1200;
+  final List<BleFrame> _frames = [];
+  List<BleFrame> get frames => List.unmodifiable(_frames);
+  bool _captureFrames = true;
+  bool get captureFrames => _captureFrames;
   Map<String, String> _tcuInfo = {};
   Map<String, String> get tcuInfo => Map.unmodifiable(_tcuInfo);
+
+  /// Last notification-derived cue, without the caller name or song title.
+  String? _lastPhoneEvent;
+  String? get lastPhoneEvent => _lastPhoneEvent;
+  DateTime? _lastPhoneEventAt;
+  DateTime? get lastPhoneEventAt => _lastPhoneEventAt;
+
+  /// Last raw frame for each stats tag seen on 0x0402.
+  final Map<int, StatsSnapshot> _stats = {};
+  List<StatsSnapshot> get stats {
+    final values = _stats.values.toList()
+      ..sort((a, b) => a.tag.compareTo(b.tag));
+    return List.unmodifiable(values);
+  }
 
   // ---------------------------------------------------------------- shown telemetry
 
   BatterySnapshot _battery = const BatterySnapshot();
   BatterySnapshot get battery => _battery;
+
+  /// The BMS status nibble flickers through transient values, so charging is
+  /// also inferred from a sustained SOC rise while the scooter is not moving.
+  bool _chargingByTrend = false;
+  bool get chargingByTrend => _chargingByTrend;
+  bool _rawCharging = false;
+  int _chargingFrames = 0;
+  final List<({DateTime at, double soc})> _socHistory = [];
 
   VehicleStatus _vehicle = const VehicleStatus();
   VehicleStatus get vehicle => _vehicle;
@@ -134,12 +169,21 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   double _gpsSpeed = 0;
   double get speedKmh => _gpsSpeed;
 
+  bool _appInForeground = true;
+  LocationSetup _locationSetup = LocationSetup.checking;
+  LocationSetup get locationSetup => _locationSetup;
+  bool get locationReady => _locationSetup == LocationSetup.ready;
+  GeoPoint? _lastLocation;
+  GeoPoint? get lastLocation => _lastLocation;
+  DateTime? _lastLocationAt;
+  DateTime? get lastLocationAt => _lastLocationAt;
+
   DateTime _now = DateTime.now();
   DateTime get now => _now;
 
   DriveState get driveState => DriveState.of(
     _battery.total.status,
-    _battery.charging || (ride.charging != null),
+    _battery.charging || _chargingByTrend || (ride.charging != null),
   );
 
   bool get ignitionOn => _vehicle.ignitionOn ?? false;
@@ -203,7 +247,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   // ---------------------------------------------------------------- init
 
-  Future<void> _init() async {
+  void _loadPersisted() {
     _onboardingDone = _storage.onboardingDone;
     _disabledFeatures = _storage.disabledFeatures;
     _disabledAlerts = _storage.disabledAlerts;
@@ -222,6 +266,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         (_scooters.isEmpty ? null : _scooters.first.id);
     _realRides = _storage.rides;
     _realSessions = _storage.chargingSessions;
+  }
+
+  Future<void> _init() async {
+    _loadPersisted();
 
     _ble = VidaBleService(
       onLink: _onLink,
@@ -232,9 +280,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         _tcuInfo = info;
         notifyListeners();
       },
+      onFrame: _appendFrame,
+      onStats: _onStats,
       onButton: _onHandlebar,
     );
     _tracker = RideTracker(
+      onLocation: _onLocationFix,
       onPoint: _onGpsPoint,
       onState: (state) {
         _realRide = state;
@@ -242,12 +293,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       },
       onError: _log,
     );
-    _navSub = _navBridge.previews.listen(_onNavPreview);
+    _phoneSub = _navBridge.events.listen(_onPhoneEvent);
     unawaited(refreshNotificationAccess());
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
     WidgetsBinding.instance.addObserver(this);
-    // Let the first frame land so any Bluetooth permission prompt has a window.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _autoConnectOnOpen());
+    // Let the first frame land so permission prompts do not overlap.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_prepareLocation(requestPermission: true));
+      unawaited(_autoConnectOnOpen());
+    });
   }
 
   /// Connects to the saved scooter once the app is open, unless the rider
@@ -267,12 +321,27 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) {
       // The app is closing: drop the GATT link so the TCU can advertise again.
+      _appInForeground = false;
       _ble.disconnect(userInitiated: true, quiet: true);
+      unawaited(_tracker.dispose());
     } else if (state == AppLifecycleState.resumed) {
+      _appInForeground = true;
       // A link may have been dropped while we were away, and the rider may
       // have just granted notification access in system settings.
       _autoConnectOnOpen();
       unawaited(refreshNotificationAccess());
+      if (locationReady) unawaited(_tracker.startMonitoring());
+      unawaited(_prepareLocation(requestPermission: false));
+    } else if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      // Rides are recorded in the foreground. Avoid killing an active ride on a
+      // transient lifecycle change; if recording is active we keep the stream.
+      _appInForeground = false;
+      if (!ride.riding && !_tracker.riding) {
+        _tracker.stopMonitoring();
+        _gpsSpeed = 0;
+      }
     }
   }
 
@@ -282,6 +351,57 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         '${stamp.hour.toString().padLeft(2, '0')}:${stamp.minute.toString().padLeft(2, '0')}:${stamp.second.toString().padLeft(2, '0')}  $line';
     _logLines.add(text);
     if (_logLines.length > 200) _logLines.removeAt(0);
+    _appendFrame(
+      BleFrame(
+        at: stamp,
+        direction: BleFrameDirection.event,
+        label: line,
+        isError: _isErrorLine(line),
+      ),
+    );
+    notifyListeners();
+  }
+
+  void _appendFrame(BleFrame frame) {
+    if (!_captureFrames) return;
+    _frames.add(frame);
+    if (_frames.length > maxFrames) _frames.removeAt(0);
+  }
+
+  static bool _isErrorLine(String line) {
+    final text = line.toLowerCase();
+    return text.contains('fail') ||
+        text.contains('error') ||
+        text.contains('lost') ||
+        text.contains('unavailable') ||
+        text.contains('offline') ||
+        text.contains('couldn\'t');
+  }
+
+  /// Pauses or resumes raw frame capture. Existing frames are kept.
+  void setFrameCapture(bool on) {
+    if (_captureFrames == on) return;
+    // Keep the toggle itself in the log, even when capture is being stopped.
+    _appendFrame(
+      BleFrame(
+        at: DateTime.now(),
+        direction: BleFrameDirection.event,
+        label: on ? 'Capture resumed' : 'Capture paused',
+      ),
+    );
+    _captureFrames = on;
+    notifyListeners();
+  }
+
+  void clearFrames() {
+    _frames.clear();
+    _appendFrame(
+      BleFrame(
+        at: DateTime.now(),
+        direction: BleFrameDirection.event,
+        label: 'Log cleared',
+      ),
+    );
     notifyListeners();
   }
 
@@ -290,6 +410,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void _tick() {
     final now = DateTime.now();
     _now = now;
+    if (_socHistory.isNotEmpty &&
+        now.difference(_socHistory.last.at) > const Duration(seconds: 20)) {
+      _socHistory.clear();
+      _chargingByTrend = false;
+    }
     if (ride.riding) {
       _realRide = ride.copyWith(
         durationS: ride.startedAt == null
@@ -312,17 +437,24 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   void _maybeRecordRide(DateTime now) {
     if (!connected) return;
-    final moving = _gpsSpeed > 4;
+    final lastFix = _lastLocationAt;
+    final fixAgeS = lastFix == null ? 999999 : now.difference(lastFix).inSeconds;
+    final moving = _gpsSpeed > 4 && fixAgeS <= 12;
+
     if (moving) {
       _stationarySince = null;
-      if (!ride.riding) {
-        _log('Ride recording started');
-        _tracker.start(socStart: _battery.soc ?? 0, place: 'Start');
-      }
-    } else if (ride.riding) {
-      _stationarySince ??= now;
+      if (!ride.riding) unawaited(_startRide());
+      return;
+    }
+
+    // GPS updates can stop while parked (distance filter). Decay stale speed so
+    // a finished ride can be detected and saved.
+    if (fixAgeS > 12 && _gpsSpeed != 0) _gpsSpeed = 0;
+
+    if (ride.riding) {
+      _stationarySince ??= lastFix ?? now;
       if (now.difference(_stationarySince!).inSeconds > 120) {
-        _finishRide();
+        unawaited(_finishRide());
       }
     }
   }
@@ -330,12 +462,35 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _stationarySince;
 
   Future<void> _finishRide() async {
-    final finished = await _tracker.stop(socEnd: _battery.soc);
+    if (!ride.riding && !_tracker.riding) return;
+    final stoppedAt = DateTime.now();
+    final parkedPoint = _tracker.lastPoint;
+    final durationS = ride.durationS;
+    final distanceM = ride.distanceM;
+    final finished = await _tracker.stop(
+      socEnd: _battery.soc,
+      endPlace: parkedPoint == null ? null : 'Parked',
+    );
     _stationarySince = null;
     if (finished != null) {
       _realRides = [finished, ..._realRides];
       await _storage.setRides(_realRides);
       _log('Ride saved · ${Fmt.distance(finished.distanceM)}');
+    } else {
+      _log(
+        'Ride not saved · ${Fmt.distance(distanceM)} · ${Fmt.duration(durationS)} (needs 250 m and 60 s)',
+      );
+    }
+    if (parkedPoint != null) {
+      await setParkedSpot(
+        ParkedSpot(
+          lat: parkedPoint.lat,
+          lng: parkedPoint.lng,
+          accuracyM: _tracker.lastAccuracy,
+          time: stoppedAt,
+          place: 'Parked',
+        ),
+      );
     }
   }
 
@@ -367,16 +522,41 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (phase == LinkPhase.ready && was != LinkPhase.ready) {
       _sweepToken++;
       _stationarySince = null;
+      if (_appInForeground && locationReady) {
+        unawaited(_tracker.startMonitoring());
+      }
     }
     if (phase == LinkPhase.idle) {
       _gpsSpeed = 0;
+      if (ride.riding) unawaited(_finishRide());
+      _tracker.stopMonitoring();
     }
     notifyListeners();
   }
 
+  void _onStats(int tag, List<int> bytes) {
+    _stats[tag] = StatsSnapshot(
+      tag: tag,
+      bytes: bytes,
+      updatedAt: DateTime.now(),
+      summary: VidaStatsTags.summary(tag, bytes),
+    );
+  }
+
   void _onBattery(BatterySnapshot battery) {
-    _battery = battery.copyWith(fresh: true);
+    // A single status nibble is not enough to claim the charger is connected.
+    // Confirm it over two BMS frames; the SOC trend catches slow charging even
+    // when the status nibble never changes.
+    _chargingFrames = battery.charging ? _chargingFrames + 1 : 0;
+    if (_chargingFrames >= 2) {
+      _rawCharging = true;
+    } else if (!battery.charging) {
+      _rawCharging = false;
+    }
+    final shown = battery.copyWith(fresh: true, charging: _rawCharging);
+    _battery = shown;
     _linkLive = true;
+    _trackChargingFromBattery(shown);
     _estimateRealRange();
     if (battery.charging && ride.charging == null && !ride.riding) {
       _realRide = ride.copyWith(
@@ -392,22 +572,159 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  void _trackChargingFromBattery(BatterySnapshot battery) {
+    final soc = battery.total.soc;
+    if (soc == null) return;
+    final now = DateTime.now();
+    _socHistory.add((at: now, soc: soc));
+    while (_socHistory.isNotEmpty &&
+        now.difference(_socHistory.first.at) > const Duration(seconds: 30)) {
+      _socHistory.removeAt(0);
+    }
+    if (ride.riding || _gpsSpeed > 4) {
+      _chargingByTrend = false;
+      return;
+    }
+    if (_socHistory.length < 3) return;
+    final first = _socHistory.first;
+    final span = now.difference(first.at).inSeconds;
+    if (span < 8) return;
+    final change = soc - first.soc;
+    if (change >= 0.05) {
+      _chargingByTrend = true;
+    } else if (change <= -0.05) {
+      _chargingByTrend = false;
+    }
+  }
+
   void _onVehicle(VehicleStatus status) {
     final odometer = status.odometerKm ?? _vehicle.odometerKm;
     _vehicle = status.copyWith(odometerKm: odometer);
+    _tracker.setMode(reportedRideMode);
     _estimateRealRange();
     notifyListeners();
   }
 
-  void _onGpsPoint(GeoPoint point, double speedKmh) {
+  DateTime? _lastGpsNotify;
+
+  /// GPS fixes received while monitoring but before a ride starts. These only
+  /// need to wake state when movement begins; raw fixes arrive too often to
+  /// rebuild the whole app for each one.
+  void _onLocationFix(GeoPoint point, double speedKmh) {
+    if (!_appInForeground) return;
     _gpsSpeed = speedKmh;
+    _lastLocation = point;
+    _lastLocationAt = DateTime.now();
+    if (connected && !ride.riding && speedKmh > 4) {
+      unawaited(_startRide());
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastGpsNotify != null &&
+        now.difference(_lastGpsNotify!).inSeconds < 1) {
+      return;
+    }
+    _lastGpsNotify = now;
     notifyListeners();
   }
 
+  /// Fixes inside a ride. RideTracker emits the live RideState separately, so
+  /// notifying here would double every rebuild.
+  void _onGpsPoint(GeoPoint point, double speedKmh) {
+    if (!_appInForeground) return;
+    _gpsSpeed = speedKmh;
+    _lastLocation = point;
+    _lastLocationAt = DateTime.now();
+  }
+
+  bool _rideStarting = false;
+
+  Future<void> _startRide() async {
+    if (!_appInForeground ||
+        _rideStarting ||
+        !connected ||
+        ride.riding ||
+        _tracker.riding) {
+      return;
+    }
+    _rideStarting = true;
+    try {
+      await _tracker.start(
+        socStart: _battery.soc ?? 0,
+        place: _parkedSpot?.place ?? 'Start',
+        mode: rideMode,
+      );
+      if (_tracker.riding) _log('Ride recording started');
+    } finally {
+      _rideStarting = false;
+    }
+  }
+
+  void _onPhoneEvent(PhoneEvent event) {
+    final label = switch (event.kind) {
+      PhoneEventKind.navigation =>
+        event.active ? 'navigation' : 'navigation ended',
+      PhoneEventKind.media =>
+        event.active
+            ? 'media ${event.playing ? 'playing' : 'paused'}'
+            : 'media ended',
+      PhoneEventKind.call => 'call ${event.active ? event.phase : 'ended'}',
+    };
+    _lastPhoneEvent = label;
+    _lastPhoneEventAt = DateTime.now();
+    _appendFrame(
+      BleFrame(
+        at: _lastPhoneEventAt!,
+        direction: BleFrameDirection.event,
+        label: 'Phone cue · $label',
+      ),
+    );
+    switch (event.kind) {
+      case PhoneEventKind.navigation:
+        final preview = event.preview;
+        if (preview != null) _onNavPreview(preview);
+      case PhoneEventKind.media:
+        _onMediaEvent(event);
+      case PhoneEventKind.call:
+        _onCallEvent(event);
+    }
+  }
+
   void _onNavPreview(NavPreview preview) {
-    final shown = preview.copyWith(onScooter: connected && preview.active);
+    final enabled = connected && isEnabled(Feature.directions);
+    final mirror = enabled && preview.active;
+    final shown = preview.copyWith(onScooter: mirror);
+    // An inactive preview is the "navigation ended" frame. It must still be
+    // written when a previous preview had been mirrored, otherwise the cluster
+    // keeps showing the last turn forever.
+    final wasOnScooter = _nav.active && _nav.onScooter;
     _nav = shown;
-    if (connected) _ble.sendNav(shown);
+    if (mirror || (wasOnScooter && connected)) _ble.sendNav(shown);
+    notifyListeners();
+  }
+
+  void _onMediaEvent(PhoneEvent event) {
+    final media = NavBridge.parseMedia(event);
+    _media = media.onScooter ? media : null;
+    if (connected) {
+      if (isEnabled(Feature.music) && !_call.inCall) {
+        _ble.sendMusic(_media);
+      } else {
+        _ble.sendMusic(null);
+      }
+    }
+    notifyListeners();
+  }
+
+  void _onCallEvent(PhoneEvent event) {
+    final call = NavBridge.parseCall(event);
+    _call = call;
+    if (connected && isEnabled(Feature.calls)) {
+      _ble.setCallState(call);
+    }
+    if (!call.inCall && connected && isEnabled(Feature.music)) {
+      _ble.sendMusic(_media);
+    }
     notifyListeners();
   }
 
@@ -549,6 +866,26 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  // ---------------------------------------------------------------- diagnostics
+
+  /// Actions the communication-log screen can run to generate traffic.
+  Future<void> collectDiagnostics() async {
+    if (!_captureFrames) setFrameCapture(true);
+    _log('Collecting diagnostics…');
+    await _ble.readInfo();
+    await _ble.sendHeartbeat();
+    await _ble.requestStats();
+    _log('Diagnostics collection finished');
+  }
+
+  Future<void> readTcuInfo() => _ble.readInfo();
+  Future<void> requestStats() => _ble.requestStats();
+  Future<void> sendHeartbeat() => _ble.sendHeartbeat();
+  Future<void> sendTestCall() => _ble.sendTestCall();
+  Future<void> sendTestNavigation() => _ble.sendTestNavigation();
+  Future<void> sendTestMusic() => _ble.sendTestMusic();
+  void clearTestCues() => _ble.clearTestCues();
+
   Future<void> selectScooter(String id) async {
     if (_activeScooterId == id) return;
     await disconnect();
@@ -591,6 +928,21 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       _disabledFeatures.add(feature);
     }
     await _storage.setDisabledFeatures(_disabledFeatures);
+    // Apply the change to the cluster immediately, not at the next cue.
+    switch (feature) {
+      case Feature.directions:
+        _ble.sendNav(on ? _nav : const NavPreview(active: false));
+        break;
+      case Feature.music:
+        _ble.sendMusic(on ? _media : null);
+        break;
+      case Feature.calls:
+        _ble.setCallState(on ? _call : const CallState());
+        break;
+      case Feature.handlebar:
+      case Feature.autoConnect:
+        break;
+    }
     notifyListeners();
   }
 
@@ -667,6 +1019,19 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// Portable backup of rides, charging history, parked spot and settings.
+  /// Bluetooth PINs stay on this device.
+  String exportBackupJson() => _storage.exportBackupJson();
+
+  /// Replaces local data with a backup. Callers ask for confirmation first.
+  Future<void> restoreBackup(String text) async {
+    await _storage.importBackupJson(text);
+    _loadPersisted();
+    _estimateRealRange();
+    _log('Backup restored · ${_realRides.length} rides');
+    notifyListeners();
+  }
+
   Future<void> stopRideNow() async {
     if (ride.riding) await _finishRide();
   }
@@ -677,6 +1042,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final media = _media;
     if (media == null) return;
     _media = media.copyWith(playing: !media.playing);
+    if (connected && isEnabled(Feature.music)) _ble.sendMusic(_media);
     notifyListeners();
   }
 
@@ -720,6 +1086,61 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   // ---------------------------------------------------------------- permissions
 
+  String get locationMessage => switch (_locationSetup) {
+    LocationSetup.checking => 'Checking location access',
+    LocationSetup.ready => 'Location ready for ride recording',
+    LocationSetup.permissionOff =>
+      'Allow location access to record rides and parking',
+    LocationSetup.serviceOff =>
+      'Turn on phone location to record rides and parking',
+  };
+
+  Future<void> _prepareLocation({required bool requestPermission}) async {
+    try {
+      var status = await Permission.locationWhenInUse.status;
+      if (status == PermissionStatus.denied && requestPermission) {
+        status = await Permission.locationWhenInUse.request();
+      }
+      if (status != PermissionStatus.granted) {
+        _setLocationSetup(LocationSetup.permissionOff);
+        return;
+      }
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        _setLocationSetup(LocationSetup.serviceOff);
+        return;
+      }
+      _setLocationSetup(LocationSetup.ready);
+      if (_appInForeground && connected) {
+        unawaited(_tracker.startMonitoring());
+      }
+    } catch (error) {
+      _log('Location unavailable: $error');
+      _setLocationSetup(LocationSetup.permissionOff);
+    }
+  }
+
+  void _setLocationSetup(LocationSetup setup) {
+    if (_locationSetup == setup) return;
+    _locationSetup = setup;
+    notifyListeners();
+  }
+
+  /// Opens the most useful system screen for the current location problem.
+  Future<void> fixLocation() async {
+    switch (_locationSetup) {
+      case LocationSetup.permissionOff:
+        await Geolocator.openAppSettings();
+      case LocationSetup.serviceOff:
+        await Geolocator.openLocationSettings();
+      case LocationSetup.checking:
+      case LocationSetup.ready:
+        await _prepareLocation(requestPermission: true);
+    }
+  }
+
+  Future<void> requestLocationPermission() =>
+      _prepareLocation(requestPermission: true);
+
   bool get notificationAccess => _navBridge.listenerConnected;
   Future<bool> checkNotificationAccess() async {
     final result = await _navBridge.hasNotificationAccess();
@@ -741,7 +1162,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
-    _navSub?.cancel();
+    _phoneSub?.cancel();
     _ble.dispose();
     _tracker.dispose();
     super.dispose();

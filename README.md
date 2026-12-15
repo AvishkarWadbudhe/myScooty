@@ -11,10 +11,17 @@ affiliated with, endorsed by or connected to Hero MotoCorp or Vida**.
 
 - **Live scooter data** over Bluetooth LE: total/front/rear state of charge,
   pack health and temperature, vehicle state, odometer and speed limit.
-- **Range estimate** that starts at a conservative 1.12 km/% and learns from
-  your own rides (EWMA, clamped to 0.70–1.60 km/%).
-- **Ride recording** from the phone's GPS while the app is in the foreground,
-  with distance, duration, average/peak speed and a speed trace.
+- **Range estimate** calibrated to the scooter's displayed full charge: 99 km
+  Eco, 70 km Ride and 60 km Sport, then learned from your own rides (EWMA,
+  normalised per mode).
+- **Ride recording** from the phone's GPS while the scooter is connected: the
+  app asks for location on open, records when it detects movement, and stores
+  distance, duration, average/peak speed and a route trace locally.
+- **Parked spot**: when a ride stops, the last GPS fix becomes the parked location
+  shown on Home.
+- **Backup and restore**: More → Data & about exports ride, charging, parking and
+  settings history as a JSON file and imports it again. Bluetooth PINs are never
+  included in a backup.
 - **Driving directions**: reads Google Maps' navigation notification on Android
   and mirrors the next turn to the scooter display.
 - **Charging insights**: charge rate, sessions, battery health trend and pack
@@ -60,8 +67,8 @@ flutter test
 ```
 
 The tests cover ride/range maths, the Vida BMS and vehicle-state decoders, the
-Google Maps notification parser, and a widget smoke test that walks the
-onboarding flow and every tab.
+Google Maps notification parser, backup round-trips, and a widget smoke test
+that walks the onboarding flow and every tab.
 
 ## Scooter link
 

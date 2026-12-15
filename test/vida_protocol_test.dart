@@ -66,6 +66,51 @@ void main() {
       expect(frame.charging, isTrue);
     });
 
+    test('status 3 is transient, not charging', () {
+      final frame = decodeVidaBms(
+        bmsFrame(status: 3, frontStatus: 3, rearStatus: 3),
+      )!;
+      expect(frame.total.status, 3);
+      expect(frame.charging, isFalse);
+    });
+
+    test('decodes a real BMS frame without claiming charging', () {
+      // Captured on 2026-12-14 while the scooter was being ridden. Status
+      // nibbles 4 and 0xE are drive/transient, not a charger being connected.
+      final bytes = <int>[
+        0x01,
+        0x26,
+        0xBF,
+        0x1F,
+        0x97,
+        0x1A,
+        0x0E,
+        0x1D,
+        0x54,
+        0x44,
+        0x26,
+        0xBD,
+        0x1F,
+        0x99,
+        0x1C,
+        0x9A,
+        0x1A,
+        0x0E,
+        0x26,
+        0xC1,
+        0x1F,
+        0x96,
+        0x1C,
+        0x97,
+        0x1A,
+        0x04,
+      ];
+      final frame = decodeVidaBms(bytes)!;
+      expect(frame.total.soc, closeTo(80.87, 0.01));
+      expect(frame.total.status, 4);
+      expect(frame.charging, isFalse);
+    });
+
     test('rejects frames with the wrong tag or length', () {
       expect(decodeVidaBms(const [2, 0, 0]), isNull);
       expect(decodeVidaBms(List<int>.filled(25, 0)), isNull);
@@ -114,6 +159,32 @@ void main() {
     });
   });
 
+  group('communication log', () {
+    test('labels known GATT UUIDs', () {
+      expect(
+        VidaUuids.label(VidaUuids.phoneHeartbeat),
+        'phoneHeartbeat (0x0103)',
+      );
+      expect(VidaUuids.label(VidaUuids.serviceInfo), 'serviceInfo');
+    });
+
+    test('formats raw frames with hex and printable text', () {
+      final frame = BleFrame(
+        at: DateTime(2026, 12, 14, 9, 30, 15, 123),
+        direction: BleFrameDirection.tx,
+        label: 'caller (0x0302)',
+        bytes: const [0x54, 0x65, 0x73, 0x74],
+        detail: 'manual action',
+      );
+      final line = frame.format('HMC_123');
+      expect(line, contains('→ caller (0x0302)'));
+      expect(line, contains('device: HMC_123'));
+      expect(line, contains('hex: 54 65 73 74'));
+      expect(line, contains('txt: Test'));
+      expect(line, contains('manual action'));
+    });
+  });
+
   group('NavBridge.parse', () {
     test('parses a Google Maps turn notification', () {
       final preview = NavBridge.parse(const {
@@ -144,6 +215,46 @@ void main() {
     test('clears when navigation ends', () {
       final preview = NavBridge.parse(const {'active': false});
       expect(preview.active, isFalse);
+    });
+
+    test('reads music and call cues from the unified notification stream', () {
+      final media = NavBridge.parseEvent(const {
+        'type': 'media',
+        'active': true,
+        'title': 'Test song',
+        'text': 'myscooty',
+        'playing': true,
+        'positionMs': 12000,
+        'durationMs': 180000,
+        'postedAt': 1765738269815,
+      });
+      expect(media.kind, PhoneEventKind.media);
+      final shown = NavBridge.parseMedia(media);
+      expect(shown.title, 'Test song');
+      expect(shown.artist, 'myscooty');
+      expect(shown.playing, isTrue);
+
+      final call = NavBridge.parseEvent(const {
+        'type': 'call',
+        'active': true,
+        'phase': 'ringing',
+        'name': 'Test call',
+      });
+      expect(call.kind, PhoneEventKind.call);
+      final ringing = NavBridge.parseCall(call);
+      expect(ringing.phase, CallPhase.ringing);
+      expect(ringing.name, 'Test call');
+    });
+
+    test('summarises raw stats tags for the communication log', () {
+      final bms = VidaStatsTags.summary(1, bmsFrame());
+      expect(bms, contains('BMS'));
+      expect(bms, contains('58.0%'));
+      expect(
+        VidaStatsTags.summary(7, List<int>.filled(20, 0)),
+        'GNSS · 20 bytes',
+      );
+      expect(VidaStatsTags.summary(99, const [99]), 'Tag 99 · 1 bytes');
     });
   });
 }
