@@ -20,11 +20,11 @@ abstract final class AppSpacing {
 }
 
 abstract final class AppShapes {
-  static const double card = 26;
-  static const double tile = 18;
+  static const double card = 24;
+  static const double tile = 20;
   static const double chip = 100;
-  static const double sheet = 30;
-  static const double button = 14;
+  static const double sheet = 28;
+  static const double button = 16;
   static const double fab = 18;
   static const double largeFab = 26;
 }
@@ -269,9 +269,7 @@ AppColors _appColors(
   );
 }
 
-/// Warm, editorial and light-first, with a matched deep theme for night rides.
-/// The tangerine accent is intentional: the whole app should feel like one
-/// product, not a stock Material demo.
+/// Clean, modern theme: airy surfaces, soft contrast, and a confident accent.
 ThemeData buildAppTheme(
   ColorScheme scheme, {
   AppPalette? palette,
@@ -285,31 +283,31 @@ ThemeData buildAppTheme(
   final s = dark
       ? scheme.copyWith(
           surface: darkBase,
-          onSurface: const Color(0xFFF4ECE6),
+          onSurface: const Color(0xFFF5F1EE),
           surfaceContainerLowest: Color.lerp(darkBase, Colors.black, 0.35)!,
-          surfaceContainerLow: lift(darkBase, 0.05),
-          surfaceContainer: lift(darkBase, 0.09),
-          surfaceContainerHigh: lift(darkBase, 0.14),
-          surfaceContainerHighest: lift(darkBase, 0.19),
-          onSurfaceVariant: const Color(0xFFC3B4A9),
-          outline: const Color(0xFF8D7C70),
-          outlineVariant: lift(darkBase, 0.22),
-          inverseSurface: const Color(0xFFF4ECE6),
-          onInverseSurface: const Color(0xFF2A221D),
+          surfaceContainerLow: lift(darkBase, 0.06),
+          surfaceContainer: lift(darkBase, 0.10),
+          surfaceContainerHigh: lift(darkBase, 0.15),
+          surfaceContainerHighest: lift(darkBase, 0.20),
+          onSurfaceVariant: const Color(0xFFB8ACA3),
+          outline: const Color(0xFF8A7F76),
+          outlineVariant: lift(darkBase, 0.18),
+          inverseSurface: const Color(0xFFF5F1EE),
+          onInverseSurface: const Color(0xFF1E1A17),
         )
       : scheme.copyWith(
-          surface: accent.paper,
-          onSurface: const Color(0xFF20140F),
+          surface: const Color(0xFFF7F7F8),
+          onSurface: const Color(0xFF171717),
           surfaceContainerLowest: const Color(0xFFFFFFFF),
-          surfaceContainerLow: const Color(0xFFFFFDFA),
-          surfaceContainer: const Color(0xFFF4EDE5),
-          surfaceContainerHigh: const Color(0xFFEDE4DA),
-          surfaceContainerHighest: const Color(0xFFE5D9CC),
-          onSurfaceVariant: const Color(0xFF6E6259),
-          outline: const Color(0xFF9B8B7D),
-          outlineVariant: const Color(0xFFE6DACE),
-          inverseSurface: const Color(0xFF2A221D),
-          onInverseSurface: const Color(0xFFF8F1EA),
+          surfaceContainerLow: const Color(0xFFFFFFFF),
+          surfaceContainer: const Color(0xFFF1F1F3),
+          surfaceContainerHigh: const Color(0xFFEAEAEC),
+          surfaceContainerHighest: const Color(0xFFE2E2E5),
+          onSurfaceVariant: const Color(0xFF6B6B6F),
+          outline: const Color(0xFF8C8C90),
+          outlineVariant: const Color(0xFFE6E6E8),
+          inverseSurface: const Color(0xFF1E1E20),
+          onInverseSurface: const Color(0xFFF5F5F5),
         );
 
   final base = ThemeData(
@@ -492,7 +490,7 @@ TextTheme _textTheme(ColorScheme s) {
 TextStyle emphasized(TextStyle style) =>
     style.copyWith(fontWeight: FontWeight.w800);
 
-/// A value + unit pair baseline-aligned, with graceful truncation.
+/// A value + unit pair baseline-aligned, scaled down to fit (no truncation).
 class ValueUnit extends StatelessWidget {
   const ValueUnit({
     super.key,
@@ -521,33 +519,25 @@ class ValueUnit extends StatelessWidget {
       color: unitColor ?? context.colors.onSurfaceVariant,
     );
     if (unit == null || unit!.isEmpty) {
-      return Text(value, style: valueStyle);
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Text(value, maxLines: 1, style: valueStyle),
+      );
     }
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.baseline,
-      textBaseline: TextBaseline.alphabetic,
-      children: [
-        Flexible(
-          fit: FlexFit.loose,
-          child: Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: valueStyle,
-          ),
-        ),
-        SizedBox(width: spacing),
-        Flexible(
-          fit: FlexFit.loose,
-          child: Text(
-            unit!,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: unitStyle,
-          ),
-        ),
-      ],
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
+        children: [
+          Text(value, maxLines: 1, style: valueStyle),
+          SizedBox(width: spacing),
+          Text(unit!, maxLines: 1, style: unitStyle),
+        ],
+      ),
     );
   }
 }

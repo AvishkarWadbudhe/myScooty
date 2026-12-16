@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:geolocator/geolocator.dart';
@@ -8,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../logic/ble_address.dart';
 import '../logic/ride_math.dart';
 import '../models/models.dart';
+import '../services/ble_foreground_service.dart';
 import '../services/nav_bridge.dart';
 import '../services/ride_tracker.dart';
 import '../services/storage.dart';
@@ -24,6 +27,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   final Storage _storage;
   late final VidaBleService _ble;
+  late final BleForegroundService _fg;
   late final RideTracker _tracker;
   final NavBridge _navBridge = NavBridge();
   Timer? _timer;
@@ -99,6 +103,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   String? get deviceName => _deviceName;
   bool _linkLive = false;
   bool get linkLive => _linkLive;
+
+  /// Android owns the link, GPS ride and parked spot in a foreground service
+  /// while this is true. The in-app tracker stays idle so data is never written
+  /// twice or overwritten with a stale in-memory list.
+  bool _serviceOwnsRides = false;
+
   bool get connected => _linkPhase == LinkPhase.ready;
   bool get linked => connected;
 
@@ -284,10 +294,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       onStats: _onStats,
       onButton: _onHandlebar,
     );
+    _fg = BleForegroundService(onEvent: _onForegroundEvent);
+    _fg.listen();
     _tracker = RideTracker(
       onLocation: _onLocationFix,
       onPoint: _onGpsPoint,
       onState: (state) {
+        if (_serviceOwnsRides) return;
         _realRide = state;
         notifyListeners();
       },
@@ -300,7 +313,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     // Let the first frame land so permission prompts do not overlap.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_prepareLocation(requestPermission: true));
-      unawaited(_autoConnectOnOpen());
+      unawaited(_syncForegroundService());
     });
   }
 
@@ -317,20 +330,271 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     await connectActive();
   }
 
+  /// Reconnects the UI to a service started in an earlier session, or starts
+  /// the auto-connect flow when no service is running.
+  Future<void> _syncForegroundService() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    final status = await _fg.status();
+    if (status['running'] == true) {
+      _serviceOwnsRides = true;
+      _userDisconnected = false;
+      _onLink(
+        _phaseFrom(status['phase'] as String?),
+        deviceName: status['deviceName'] as String?,
+      );
+      await _reloadPersisted();
+      await _fg.replay();
+      await _pushCuesToService();
+      return;
+    }
+    if (_serviceOwnsRides) {
+      _serviceOwnsRides = false;
+      await _reloadPersisted();
+    }
+    unawaited(_autoConnectOnOpen());
+  }
+
+  /// The service writes rides and the parked spot straight to the preferences
+  /// the app reads. Reload before showing them so the plugin's in-memory cache
+  /// cannot hide a ride recorded while the UI was paused.
+  Future<void> _reloadPersisted() async {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      // Read the preference file from the platform: the service writes to it
+      // directly, so the legacy SharedPreferences cache in Dart can be stale.
+      final stored = await _fg.storedData();
+      final rawRides = stored['rides'];
+      if (rawRides is String) {
+        try {
+          final decoded = jsonDecode(rawRides) as List;
+          _realRides = decoded
+              .map(
+                (raw) =>
+                    Ride.fromJson((raw as Map).cast<String, Object?>()),
+              )
+              .toList();
+        } catch (_) {
+          // Keep the last known list if a native write was mid-flight.
+        }
+      }
+      final rawSpot = stored['parkedSpot'];
+      if (rawSpot is String) {
+        try {
+          _parkedSpot = ParkedSpot.fromJson(
+            (jsonDecode(rawSpot) as Map).cast<String, Object?>(),
+          );
+        } catch (_) {
+          // Keep the last known spot if the value is malformed.
+        }
+      }
+    } else {
+      _realRides = _storage.rides;
+      _parkedSpot = _storage.parkedSpot;
+    }
+    _realSessions = _storage.chargingSessions;
+    notifyListeners();
+  }
+
+  static LinkPhase _phaseFrom(String? phase) => switch (phase) {
+    'ready' => LinkPhase.ready,
+    'connecting' => LinkPhase.connecting,
+    _ => LinkPhase.idle,
+  };
+
+  static BleFrameDirection _directionFrom(String? direction) => switch (direction) {
+    'tx' => BleFrameDirection.tx,
+    'rx' => BleFrameDirection.rx,
+    _ => BleFrameDirection.event,
+  };
+
+  Future<void> _pushCuesToService({bool force = false}) async {
+    if (!force && !_serviceOwnsRides) return;
+    await _fg.setCues(
+      batteryBars: barCount((_battery.socOrPackAverage ?? 0).round()),
+      signalLevel: 4,
+      callCode: switch (_call.phase) {
+        CallPhase.idle => 0,
+        CallPhase.ringing => 1,
+        CallPhase.active => 3,
+        CallPhase.ended => 4,
+      },
+      callDurationS: _call.durationS(_now),
+      unread: 0,
+      missedCalls: 0,
+    );
+  }
+
+  /// Cluster frames are still built here with `vida_protocol.dart`; the service
+  /// only writes the bytes to the GATT link it owns.
+  Future<void> _writeService(String uuid, List<int> bytes) async {
+    if (_serviceOwnsRides) await _fg.write(uuid, bytes);
+  }
+
+  Future<void> _sendNav(NavPreview preview) async {
+    if (_serviceOwnsRides) {
+      await _writeService('0303', vidaNavFrame(preview));
+    } else {
+      _ble.sendNav(preview);
+    }
+  }
+
+  Future<void> _sendMusic(MediaState? media) async {
+    if (!_serviceOwnsRides) {
+      _ble.sendMusic(media);
+      return;
+    }
+    if (media == null) {
+      await _fg.write('0305', List<int>.filled(28, 0));
+      await _fg.write(
+        '0304',
+        vidaMusicState(playing: false, sessionActive: false),
+      );
+      return;
+    }
+    await _fg.write(
+      '0304',
+      vidaMusicState(
+        playing: media.playing,
+        progressPercent: (media.progressFraction * 100).round(),
+      ),
+    );
+    await _fg.write('0305', vidaSong(media.title, media.artist));
+  }
+
+  Future<void> _setCallState(CallState call) async {
+    if (!_serviceOwnsRides) {
+      _ble.setCallState(call);
+      return;
+    }
+    await _fg.write('0302', vidaCaller(call.inCall ? call.name : ''));
+    await _pushCuesToService();
+  }
+
+  /// Telemetry, ride and parking events from the Android foreground service.
+  void _onForegroundEvent(Map<String, Object?> event) {
+    switch (event['type']) {
+      case 'state':
+        final phase = _phaseFrom(event['phase'] as String?);
+        final finished = phase == LinkPhase.idle && event['reconnecting'] != true;
+        if (finished) _serviceOwnsRides = false;
+        _onLink(
+          phase,
+          reconnecting: event['reconnecting'] == true,
+          error: event['error'] as String?,
+          deviceName: event['deviceName'] as String?,
+        );
+        if (finished) unawaited(_reloadPersisted());
+      case 'log':
+        _log(event['line'] as String? ?? '');
+      case 'frame':
+        _appendFrame(
+          BleFrame(
+            at: DateTime.fromMillisecondsSinceEpoch(
+              (event['at'] as num?)?.toInt() ??
+                  DateTime.now().millisecondsSinceEpoch,
+            ),
+            direction: _directionFrom(event['direction'] as String?),
+            label: event['label'] as String? ?? '',
+            bytes: (event['bytes'] as List?)
+                    ?.map((byte) => (byte as num).toInt()).toList() ??
+                const <int>[],
+            detail: event['detail'] as String? ?? '',
+            isError: event['isError'] == true,
+          ),
+        );
+      case 'stats':
+        final tag = (event['tag'] as num?)?.toInt();
+        final bytes = (event['bytes'] as List?)
+            ?.map((byte) => (byte as num).toInt()).toList();
+        if (tag == null || bytes == null) return;
+        _onStats(tag, bytes);
+        if (tag == VidaStatsTags.bms) {
+          final decoded = decodeVidaBms(bytes);
+          if (decoded != null) {
+            _onBattery(batteryFromFrame(decoded, DateTime.now()));
+          }
+        }
+      case 'vehicle':
+        final bytes = (event['bytes'] as List?)
+            ?.map((byte) => (byte as num).toInt()).toList();
+        if (bytes != null) _onVehicle(decodeVidaVehicleState(bytes));
+      case 'handlebar':
+        final bytes = (event['bytes'] as List?)
+            ?.map((byte) => (byte as num).toInt()).toList();
+        if (bytes == null) return;
+        final action = decodeHandlebar(bytes);
+        if (action != null) _onHandlebar(action);
+      case 'info':
+        final raw = event['info'] as Map?;
+        if (raw == null) return;
+        _tcuInfo = {
+          for (final entry in raw.entries)
+            '${entry.key}': '${entry.value}',
+        };
+        notifyListeners();
+      case 'location':
+        final lat = (event['lat'] as num?)?.toDouble();
+        final lng = (event['lng'] as num?)?.toDouble();
+        if (lat != null && lng != null) {
+          _lastLocation = GeoPoint(lat, lng);
+          _lastLocationAt = DateTime.fromMillisecondsSinceEpoch(
+            (event['at'] as num?)?.toInt() ??
+                DateTime.now().millisecondsSinceEpoch,
+          );
+        }
+        _gpsSpeed = (event['speedKmh'] as num?)?.toDouble() ?? 0;
+        final now = DateTime.now();
+        if (_lastGpsNotify != null &&
+            now.difference(_lastGpsNotify!).inSeconds < 1) {
+          return;
+        }
+        _lastGpsNotify = now;
+        notifyListeners();
+      case 'ride':
+        final started = (event['startedAt'] as num?)?.toInt();
+        final distance = (event['distanceM'] as num?)?.toDouble() ?? 0;
+        final duration = (event['durationS'] as num?)?.toInt() ?? 0;
+        _realRide = ride.copyWith(
+          riding: event['riding'] == true,
+          distanceM: distance,
+          durationS: duration,
+          peakKmh: (event['peakKmh'] as num?)?.toDouble() ?? 0,
+          avgKmh: duration > 0 ? distance / 1000 / (duration / 3600) : 0,
+          socStart: (event['socStart'] as num?)?.toDouble(),
+          startedAt: started == null
+              ? null
+              : DateTime.fromMillisecondsSinceEpoch(started),
+          gpsFix: true,
+          startPlace: _parkedSpot?.place ?? 'Start',
+        );
+        notifyListeners();
+      case 'rideSaved':
+      case 'parked':
+        unawaited(_reloadPersisted());
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) {
-      // The app is closing: drop the GATT link so the TCU can advertise again.
       _appInForeground = false;
-      _ble.disconnect(userInitiated: true, quiet: true);
+      if (_serviceOwnsRides) {
+        // The foreground service keeps recording; it stops when the rider
+        // disconnects or after one failed reconnect.
+        unawaited(_pushCuesToService());
+      } else {
+        // Drop the in-app GATT link so the TCU can advertise again.
+        _ble.disconnect(userInitiated: true, quiet: true);
+      }
       unawaited(_tracker.dispose());
     } else if (state == AppLifecycleState.resumed) {
       _appInForeground = true;
-      // A link may have been dropped while we were away, and the rider may
-      // have just granted notification access in system settings.
-      _autoConnectOnOpen();
+      // The service may have saved a ride or moved the parked spot while we
+      // were away; it may also have stopped after a failed reconnect.
+      unawaited(_syncForegroundService());
       unawaited(refreshNotificationAccess());
-      if (locationReady) unawaited(_tracker.startMonitoring());
+      if (locationReady && !_serviceOwnsRides) {
+        unawaited(_tracker.startMonitoring());
+      }
       unawaited(_prepareLocation(requestPermission: false));
     } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
@@ -338,7 +602,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       // Rides are recorded in the foreground. Avoid killing an active ride on a
       // transient lifecycle change; if recording is active we keep the stream.
       _appInForeground = false;
-      if (!ride.riding && !_tracker.riding) {
+      if (!_serviceOwnsRides && !ride.riding && !_tracker.riding) {
         _tracker.stopMonitoring();
         _gpsSpeed = 0;
       }
@@ -424,6 +688,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
     _maybeRecordRide(now);
     _estimateRealRange();
+    if (_serviceOwnsRides && _now.second % 5 == 0) {
+      unawaited(_pushCuesToService());
+    }
     if (_media != null &&
         _media!.playing &&
         _media!.duration.inMilliseconds > 0) {
@@ -436,7 +703,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _maybeRecordRide(DateTime now) {
-    if (!connected) return;
+    if (_serviceOwnsRides || !connected) return;
     final lastFix = _lastLocationAt;
     final fixAgeS = lastFix == null ? 999999 : now.difference(lastFix).inSeconds;
     final moving = _gpsSpeed > 4 && fixAgeS <= 12;
@@ -462,6 +729,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _stationarySince;
 
   Future<void> _finishRide() async {
+    if (_serviceOwnsRides) return;
     if (!ride.riding && !_tracker.riding) return;
     final stoppedAt = DateTime.now();
     final parkedPoint = _tracker.lastPoint;
@@ -522,14 +790,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (phase == LinkPhase.ready && was != LinkPhase.ready) {
       _sweepToken++;
       _stationarySince = null;
-      if (_appInForeground && locationReady) {
+      if (!_serviceOwnsRides && _appInForeground && locationReady) {
         unawaited(_tracker.startMonitoring());
       }
+      unawaited(_pushCuesToService());
     }
     if (phase == LinkPhase.idle) {
       _gpsSpeed = 0;
-      if (ride.riding) unawaited(_finishRide());
-      _tracker.stopMonitoring();
+      if (!_serviceOwnsRides) {
+        if (ride.riding) unawaited(_finishRide());
+        _tracker.stopMonitoring();
+      }
     }
     notifyListeners();
   }
@@ -615,7 +886,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _gpsSpeed = speedKmh;
     _lastLocation = point;
     _lastLocationAt = DateTime.now();
-    if (connected && !ride.riding && speedKmh > 4) {
+    if (!_serviceOwnsRides && connected && !ride.riding && speedKmh > 4) {
       unawaited(_startRide());
       return;
     }
@@ -640,7 +911,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool _rideStarting = false;
 
   Future<void> _startRide() async {
-    if (!_appInForeground ||
+    if (_serviceOwnsRides ||
+        !_appInForeground ||
         _rideStarting ||
         !connected ||
         ride.riding ||
@@ -699,7 +971,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     // keeps showing the last turn forever.
     final wasOnScooter = _nav.active && _nav.onScooter;
     _nav = shown;
-    if (mirror || (wasOnScooter && connected)) _ble.sendNav(shown);
+    if (mirror || (wasOnScooter && connected)) unawaited(_sendNav(shown));
     notifyListeners();
   }
 
@@ -708,9 +980,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _media = media.onScooter ? media : null;
     if (connected) {
       if (isEnabled(Feature.music) && !_call.inCall) {
-        _ble.sendMusic(_media);
+        unawaited(_sendMusic(_media));
       } else {
-        _ble.sendMusic(null);
+        unawaited(_sendMusic(null));
       }
     }
     notifyListeners();
@@ -720,10 +992,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final call = NavBridge.parseCall(event);
     _call = call;
     if (connected && isEnabled(Feature.calls)) {
-      _ble.setCallState(call);
+      unawaited(_setCallState(call));
     }
     if (!call.inCall && connected && isEnabled(Feature.music)) {
-      _ble.sendMusic(_media);
+      unawaited(_sendMusic(_media));
     }
     notifyListeners();
   }
@@ -804,16 +1076,44 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _linkPhase = LinkPhase.connecting;
     _deviceName = bleName;
     notifyListeners();
+    // Connect in-app once to complete pairing/bonding, then hand the link to
+    // the Android foreground service so it survives the app going background.
     final ok = await _ble.connect(
       device,
       pin: pin,
       name: bleName,
-      autoConnect: isEnabled(Feature.autoConnect),
+      autoConnect: false,
     );
     if (!ok) {
       _linkPhase = LinkPhase.idle;
       notifyListeners();
       return false;
+    }
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      await _ble.disconnect(userInitiated: true, quiet: true);
+      await _pushCuesToService(force: true);
+      final started = await _fg.start(
+        deviceId: device.remoteId.str,
+        name: bleName,
+        pin: pin,
+        place: _parkedSpot?.place ?? 'Start',
+      );
+      if (started) {
+        _serviceOwnsRides = true;
+      } else {
+        _log('Foreground BLE service unavailable · using in-app link');
+        final fallback = await _ble.connect(
+          device,
+          pin: pin,
+          name: bleName,
+          autoConnect: isEnabled(Feature.autoConnect),
+        );
+        if (!fallback) {
+          _linkPhase = LinkPhase.idle;
+          notifyListeners();
+          return false;
+        }
+      }
     }
     final scooter = SavedScooter(
       id: device.remoteId.str,
@@ -839,6 +1139,26 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _linkPhase = LinkPhase.connecting;
     _linkError = null;
     notifyListeners();
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      await _pushCuesToService(force: true);
+      final started = await _fg.start(
+        deviceId: scooter.id,
+        name: scooter.bleName,
+        pin: scooter.pin,
+        place: _parkedSpot?.place ?? 'Start',
+      );
+      if (started) {
+        _serviceOwnsRides = true;
+        _scooters = [
+          for (final s in _scooters)
+            s.id == scooter.id ? s.copyWith(lastUsed: DateTime.now()) : s,
+        ];
+        await _storage.setScooters(_scooters);
+        notifyListeners();
+        return;
+      }
+      _log('Foreground BLE service unavailable · using in-app link');
+    }
     final ok = await _ble.connect(
       BluetoothDevice.fromId(scooter.id),
       pin: scooter.pin,
@@ -859,10 +1179,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> disconnect() async {
     _userDisconnected = true;
+    await _fg.stop();
+    _serviceOwnsRides = false;
     await _ble.disconnect(userInitiated: true);
     _linkPhase = LinkPhase.idle;
     _linkLive = false;
     _gpsSpeed = 0;
+    await _reloadPersisted();
     notifyListeners();
   }
 
@@ -872,19 +1195,83 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> collectDiagnostics() async {
     if (!_captureFrames) setFrameCapture(true);
     _log('Collecting diagnostics…');
-    await _ble.readInfo();
-    await _ble.sendHeartbeat();
-    await _ble.requestStats();
+    if (_serviceOwnsRides) {
+      await _fg.readInfo();
+      await _fg.write('0103', const [0, 1]);
+      await _fg.requestStats();
+    } else {
+      await _ble.readInfo();
+      await _ble.sendHeartbeat();
+      await _ble.requestStats();
+    }
     _log('Diagnostics collection finished');
   }
 
-  Future<void> readTcuInfo() => _ble.readInfo();
-  Future<void> requestStats() => _ble.requestStats();
-  Future<void> sendHeartbeat() => _ble.sendHeartbeat();
-  Future<void> sendTestCall() => _ble.sendTestCall();
-  Future<void> sendTestNavigation() => _ble.sendTestNavigation();
-  Future<void> sendTestMusic() => _ble.sendTestMusic();
-  void clearTestCues() => _ble.clearTestCues();
+  Future<void> readTcuInfo() =>
+      _serviceOwnsRides ? _fg.readInfo() : _ble.readInfo();
+  Future<void> requestStats() =>
+      _serviceOwnsRides ? _fg.requestStats() : _ble.requestStats();
+  Future<void> sendHeartbeat() => _serviceOwnsRides
+      ? _fg.write('0103', const [0, 1])
+      : _ble.sendHeartbeat();
+
+  Future<void> sendTestCall() async {
+    if (!_serviceOwnsRides) return _ble.sendTestCall();
+    await _fg.write('0302', vidaCaller('Test call'));
+    await _fg.write(
+      '0301',
+      vidaPhoneStatus(now: DateTime.now(), call: CallPhase.ringing),
+    );
+    _log('Test call sent to the cluster');
+    unawaited(Future<void>.delayed(const Duration(seconds: 6), () async {
+      await _fg.write('0302', vidaCaller(''));
+      await _fg.write('0301', vidaPhoneStatus(now: DateTime.now()));
+    }));
+  }
+
+  Future<void> sendTestNavigation() async {
+    if (!_serviceOwnsRides) return _ble.sendTestNavigation();
+    await _fg.write(
+      '0303',
+      vidaNavFrame(
+        const NavPreview(
+          active: true,
+          maneuver: Maneuver.right,
+          distanceM: 200,
+          road: 'Test road',
+        ),
+      ),
+    );
+    _log('Test navigation sent to the cluster');
+  }
+
+  Future<void> sendTestMusic() async {
+    if (!_serviceOwnsRides) return _ble.sendTestMusic();
+    await _fg.write('0305', vidaSong('Test song', 'MyScooty'));
+    await _fg.write(
+      '0304',
+      vidaMusicState(playing: true, progressPercent: 10),
+    );
+    _log('Test song sent to the cluster');
+  }
+
+  void clearTestCues() {
+    if (!_serviceOwnsRides) {
+      _ble.clearTestCues();
+      return;
+    }
+    unawaited(() async {
+      await _fg.write('0302', vidaCaller(''));
+      await _fg.write('0301', vidaPhoneStatus(now: DateTime.now()));
+      await _fg.write('0303', vidaNavFrame(const NavPreview(active: false)));
+      await _fg.write('0305', List<int>.filled(28, 0));
+      await _fg.write(
+        '0304',
+        vidaMusicState(playing: false, sessionActive: false),
+      );
+      _log('Cluster cues cleared');
+    }());
+  }
 
   Future<void> selectScooter(String id) async {
     if (_activeScooterId == id) return;
@@ -931,13 +1318,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     // Apply the change to the cluster immediately, not at the next cue.
     switch (feature) {
       case Feature.directions:
-        _ble.sendNav(on ? _nav : const NavPreview(active: false));
+        unawaited(_sendNav(on ? _nav : const NavPreview(active: false)));
         break;
       case Feature.music:
-        _ble.sendMusic(on ? _media : null);
+        unawaited(_sendMusic(on ? _media : null));
         break;
       case Feature.calls:
-        _ble.setCallState(on ? _call : const CallState());
+        unawaited(_setCallState(on ? _call : const CallState()));
         break;
       case Feature.handlebar:
       case Feature.autoConnect:
@@ -1033,6 +1420,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> stopRideNow() async {
+    if (_serviceOwnsRides) {
+      if (ride.riding) await _fg.stopRide();
+      return;
+    }
     if (ride.riding) await _finishRide();
   }
 
@@ -1042,7 +1433,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final media = _media;
     if (media == null) return;
     _media = media.copyWith(playing: !media.playing);
-    if (connected && isEnabled(Feature.music)) _ble.sendMusic(_media);
+    if (connected && isEnabled(Feature.music)) unawaited(_sendMusic(_media));
     notifyListeners();
   }
 
@@ -1110,7 +1501,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       _setLocationSetup(LocationSetup.ready);
-      if (_appInForeground && connected) {
+      if (_appInForeground && connected && !_serviceOwnsRides) {
         unawaited(_tracker.startMonitoring());
       }
     } catch (error) {

@@ -144,20 +144,24 @@ class _FloatingNav extends StatelessWidget {
     final dark = context.colors.brightness == Brightness.dark;
     return SafeArea(
       top: false,
-      minimum: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+      minimum: const EdgeInsets.fromLTRB(16, 0, 16, 10),
       child: Container(
-        padding: const EdgeInsets.all(6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
         decoration: BoxDecoration(
-          color: context.colors.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(24),
+          color: dark
+              ? context.colors.surfaceContainerHigh.withValues(alpha: 0.96)
+              : context.colors.surface.withValues(alpha: 0.96),
+          borderRadius: BorderRadius.circular(28),
           border: Border.all(
-            color: context.colors.outlineVariant.withValues(alpha: 0.8),
+            color: context.colors.outlineVariant.withValues(
+              alpha: dark ? 0.45 : 0.8,
+            ),
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: dark ? 0.35 : 0.10),
-              blurRadius: 26,
-              offset: const Offset(0, 10),
+              color: Colors.black.withValues(alpha: dark ? 0.28 : 0.07),
+              blurRadius: 24,
+              offset: const Offset(0, 8),
             ),
           ],
         ),
@@ -191,38 +195,36 @@ class _NavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final color = selected
+        ? context.colors.primary
+        : context.colors.onSurfaceVariant.withValues(alpha: 0.85);
     return Pressable(
       onTap: onTap,
-      scale: 0.94,
+      scale: 0.96,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 240),
+        duration: const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
-        height: 56,
+        padding: const EdgeInsets.symmetric(vertical: 8),
         decoration: BoxDecoration(
-          color: selected ? context.colors.primary : Colors.transparent,
+          color: selected
+              ? context.colors.primary.withValues(alpha: 0.10)
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(18),
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              selected ? tab.activeIcon : tab.icon,
-              size: 21,
-              color: selected
-                  ? context.colors.onPrimary
-                  : context.colors.onSurfaceVariant,
-            ),
-            const SizedBox(height: 2),
+            Icon(selected ? tab.activeIcon : tab.icon, size: 22, color: color),
+            const SizedBox(height: 4),
             Text(
               tab.label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: context.text.labelSmall!.copyWith(
-                fontSize: 10,
+                fontSize: 10.5,
                 height: 1,
-                color: selected
-                    ? context.colors.onPrimary
-                    : context.colors.onSurfaceVariant,
+                color: color,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               ),
             ),

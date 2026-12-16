@@ -39,6 +39,11 @@ android {
     }
 }
 
+dependencies {
+    // Foreground notification helpers used by VidaBleForegroundService.
+    implementation("androidx.core:core-ktx:1.16.0")
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

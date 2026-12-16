@@ -85,10 +85,11 @@ class AppCard extends StatelessWidget {
     super.key,
     required this.child,
     this.onTap,
-    this.padding = const EdgeInsets.all(20),
+    this.padding = const EdgeInsets.all(18),
     this.color,
     this.radius = AppShapes.card,
     this.border,
+    this.flat = false,
   });
 
   final Widget child;
@@ -97,28 +98,32 @@ class AppCard extends StatelessWidget {
   final Color? color;
   final double radius;
   final BorderSide? border;
+  final bool flat;
 
   @override
   Widget build(BuildContext context) {
     final dark = context.colors.brightness == Brightness.dark;
+    final bg = color ?? (flat ? context.colors.surface : context.colors.surfaceContainerLow);
     final content = Container(
       width: double.infinity,
       padding: padding,
       decoration: BoxDecoration(
-        color: color ?? context.colors.surfaceContainerLow,
+        color: bg,
         borderRadius: BorderRadius.circular(radius),
         border: Border.fromBorderSide(
           border ??
               BorderSide(
-                color: context.colors.outlineVariant.withValues(alpha: 0.7),
+                color: context.colors.outlineVariant.withValues(
+                  alpha: dark ? 0.45 : 0.8,
+                ),
               ),
         ),
-        boxShadow: color == null
+        boxShadow: (!flat && color == null)
             ? [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: dark ? 0.18 : 0.035),
-                  blurRadius: 22,
-                  offset: const Offset(0, 8),
+                  color: Colors.black.withValues(alpha: dark ? 0.20 : 0.035),
+                  blurRadius: 16,
+                  offset: const Offset(0, 4),
                 ),
               ]
             : null,
@@ -143,27 +148,18 @@ class SectionHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(left: 4, right: 4, bottom: 10),
+      padding: const EdgeInsets.only(left: 2, right: 2, bottom: 10),
       child: Row(
         children: [
-          Container(
-            width: 4,
-            height: 15,
-            margin: const EdgeInsets.only(right: 9),
-            decoration: BoxDecoration(
-              gradient: context.semantic.brandGradient,
-              borderRadius: BorderRadius.circular(4),
-            ),
-          ),
           Expanded(
             child: Text(
-              title.toUpperCase(),
+              title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: context.text.labelMedium!.copyWith(
-                color: context.colors.onSurfaceVariant,
+              style: context.text.titleMedium!.copyWith(
+                color: context.colors.onSurface,
                 fontWeight: FontWeight.w700,
-                letterSpacing: 1.1,
+                letterSpacing: -0.2,
               ),
             ),
           ),
@@ -193,12 +189,14 @@ class AppTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          leading ?? const BrandMark(size: 38),
-          const SizedBox(width: 12),
+          if (leading != null) ...[
+            leading!,
+            const SizedBox(width: 10),
+          ],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -213,13 +211,13 @@ class AppTopBar extends StatelessWidget {
                               ? context.text.headlineLarge
                               : context.text.headlineSmall)!
                           .copyWith(
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.4,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.6,
                           ),
                 ),
                 if (subtitle != null && subtitle!.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(top: 1),
+                    padding: const EdgeInsets.only(top: 2),
                     child: Text(
                       subtitle!,
                       maxLines: 1,
@@ -235,7 +233,7 @@ class AppTopBar extends StatelessWidget {
           ),
           ...trailing.map(
             (widget) =>
-                Padding(padding: const EdgeInsets.only(left: 8), child: widget),
+                Padding(padding: const EdgeInsets.only(left: 6), child: widget),
           ),
         ],
       ),
@@ -272,63 +270,49 @@ class AppScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor: context.colors.surface,
       floatingActionButton: fab,
-      body: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            stops: const [0, 0.28, 1],
-            colors: [
-              context.colors.primary.withValues(alpha: 0.07),
-              context.colors.surface,
-              context.colors.surface,
-            ],
-          ),
-        ),
-        child: SafeArea(
-          bottom: false,
-          child: Column(
-            children: [
-              AppTopBar(
-                title: title,
-                subtitle: subtitle,
-                leading: leading,
-                trailing: trailing,
-                large: largeTitle,
-              ),
-              Expanded(
-                child: ScrollConfiguration(
-                  behavior: ScrollConfiguration.of(context)
-                      .copyWith(overscroll: false),
-                  child: ListView(
-                    controller: scrollController,
-                    padding: EdgeInsets.fromLTRB(
-                      AppSpacing.margin,
-                      topPadding,
-                      AppSpacing.margin,
-                      120 + MediaQuery.paddingOf(context).bottom,
-                    ),
-                    children: [
-                      Align(
-                        alignment: Alignment.topCenter,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(
-                            maxWidth: AppSpacing.maxWidth,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: children,
-                          ),
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            AppTopBar(
+              title: title,
+              subtitle: subtitle,
+              leading: leading,
+              trailing: trailing,
+              large: largeTitle,
+            ),
+            Expanded(
+              child: ScrollConfiguration(
+                behavior:
+                    ScrollConfiguration.of(context).copyWith(overscroll: false),
+                child: ListView(
+                  controller: scrollController,
+                  padding: EdgeInsets.fromLTRB(
+                    AppSpacing.margin,
+                    topPadding,
+                    AppSpacing.margin,
+                    120 + MediaQuery.paddingOf(context).bottom,
+                  ),
+                  children: [
+                    Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: AppSpacing.maxWidth,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: children,
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -350,48 +334,45 @@ class ConnectionChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    final (label, color, icon, attention) = switch (state.linkPhase) {
+    final (label, icon, attention) = switch (state.linkPhase) {
       LinkPhase.connecting => (
         state.reconnecting ? 'Reconnecting' : 'Connecting',
-        context.colors.onSurfaceVariant,
         Icons.bluetooth_searching,
         false,
       ),
       LinkPhase.ready =>
         state.linkLive
-            ? ('Live', context.colors.primary, Icons.bluetooth_connected, false)
-            : (
-                'Connected',
-                context.colors.onSurfaceVariant,
-                Icons.bluetooth_connected,
-                true,
-              ),
+            ? ('Live', Icons.bluetooth_connected, false)
+            : ('Connected', Icons.bluetooth_connected, true),
       LinkPhase.idle => (
         'Offline',
-        context.colors.onSurfaceVariant,
         Icons.bluetooth_disabled,
         state.linkError != null,
       ),
     };
-    final container = state.linkPhase == LinkPhase.ready
-        ? (state.linkLive
-              ? context.colors.primaryContainer
-              : context.colors.surfaceContainerHigh)
-        : context.colors.surfaceContainerHigh;
-    final foreground = state.linkPhase == LinkPhase.ready && state.linkLive
-        ? context.colors.onPrimaryContainer
+    final live = state.linkPhase == LinkPhase.ready && state.linkLive;
+    final bg = live
+        ? context.colors.primary.withValues(alpha: 0.12)
+        : context.colors.surfaceContainerLow;
+    final fg = live
+        ? context.colors.primary
         : (attention
               ? context.semantic.warning
               : context.colors.onSurfaceVariant);
     return Pressable(
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 250),
-        height: 34,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
+        duration: const Duration(milliseconds: 200),
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
-          color: container,
+          color: bg,
           borderRadius: BorderRadius.circular(AppShapes.chip),
+          border: Border.all(
+            color: live
+                ? context.colors.primary.withValues(alpha: 0.18)
+                : context.colors.outlineVariant.withValues(alpha: 0.7),
+          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -400,18 +381,15 @@ class ConnectionChip extends StatelessWidget {
               SizedBox(
                 width: 14,
                 height: 14,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: foreground,
-                ),
+                child: CircularProgressIndicator(strokeWidth: 2, color: fg),
               )
             else
-              Icon(icon, size: 16, color: foreground),
+              Icon(icon, size: 15, color: fg),
             const SizedBox(width: 6),
             Text(
               label,
               style: context.text.labelMedium!.copyWith(
-                color: foreground,
+                color: fg,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -578,6 +556,7 @@ class MetricTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = context.colors.brightness == Brightness.dark;
     final accent = switch (tone) {
       MetricTone.primary => context.colors.primary,
       MetricTone.tertiary => context.colors.tertiary,
@@ -591,49 +570,27 @@ class MetricTile extends StatelessWidget {
         color: context.colors.surfaceContainerLow,
         borderRadius: BorderRadius.circular(AppShapes.tile),
         border: Border.all(
-          color: context.colors.outlineVariant.withValues(alpha: 0.65),
+          color: context.colors.outlineVariant.withValues(
+            alpha: dark ? 0.45 : 0.7,
+          ),
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: Icon(icon, size: 18, color: accent),
-          ),
-          const SizedBox(height: 12),
-          if (loading)
-            _Skeleton(width: 62, height: 26)
-          else
-            ValueUnit(
-              value: value,
-              unit: unit,
-              valueStyle: hero
-                  ? context.text.headlineLarge
-                  : context.text.headlineMedium,
-              unitStyle: context.text.titleSmall,
-              color: stale ? context.colors.onSurfaceVariant : null,
-              unitColor: stale ? context.colors.onSurfaceVariant : null,
-            ),
-          const SizedBox(height: 2),
           Row(
             children: [
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.text.labelLarge!.copyWith(
-                    color: context.colors.onSurfaceVariant,
-                  ),
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: dark ? 0.18 : 0.10),
+                  borderRadius: BorderRadius.circular(9),
                 ),
+                child: Icon(icon, size: 16, color: accent),
               ),
+              const Spacer(),
               if (note != null)
                 Flexible(
                   child: Text(
@@ -643,12 +600,37 @@ class MetricTile extends StatelessWidget {
                     textAlign: TextAlign.end,
                     style: context.text.labelSmall!.copyWith(
                       color: context.colors.onSurfaceVariant.withValues(
-                        alpha: 0.8,
+                        alpha: 0.85,
                       ),
                     ),
                   ),
                 ),
             ],
+          ),
+          const SizedBox(height: 14),
+          if (loading)
+            _Skeleton(width: 62, height: 26)
+          else
+            ValueUnit(
+              value: value,
+              unit: unit,
+              valueStyle: (hero
+                      ? context.text.headlineLarge
+                      : context.text.headlineMedium)!
+                  .copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.4),
+              unitStyle: context.text.titleSmall,
+              color: stale ? context.colors.onSurfaceVariant : null,
+              unitColor: stale ? context.colors.onSurfaceVariant : null,
+            ),
+          const SizedBox(height: 4),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: context.text.bodySmall!.copyWith(
+              color: context.colors.onSurfaceVariant,
+              fontWeight: FontWeight.w500,
+            ),
           ),
         ],
       ),
@@ -730,6 +712,7 @@ class ListGroup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = context.colors.brightness == Brightness.dark;
     final rows = <Widget>[];
     for (var i = 0; i < children.length; i++) {
       rows.add(children[i]);
@@ -737,8 +720,10 @@ class ListGroup extends StatelessWidget {
         rows.add(
           Divider(
             height: 1,
-            indent: 64,
-            color: context.colors.outlineVariant.withValues(alpha: 0.5),
+            indent: 60,
+            color: context.colors.outlineVariant.withValues(
+              alpha: dark ? 0.35 : 0.6,
+            ),
           ),
         );
       }
@@ -749,7 +734,9 @@ class ListGroup extends StatelessWidget {
         color: context.colors.surfaceContainerLow,
         borderRadius: BorderRadius.circular(AppShapes.tile),
         border: Border.all(
-          color: context.colors.outlineVariant.withValues(alpha: 0.65),
+          color: context.colors.outlineVariant.withValues(
+            alpha: dark ? 0.45 : 0.7,
+          ),
         ),
       ),
       child: Material(

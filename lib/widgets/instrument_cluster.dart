@@ -40,12 +40,15 @@ class InstrumentCluster extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         gradient: context.semantic.brandGradient,
-        borderRadius: BorderRadius.circular(AppShapes.card),
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.12),
+        ),
         boxShadow: [
           BoxShadow(
-            color: context.semantic.brandStart.withValues(alpha: 0.34),
-            blurRadius: 32,
-            offset: const Offset(0, 16),
+            color: context.semantic.brandStart.withValues(alpha: 0.22),
+            blurRadius: 28,
+            offset: const Offset(0, 12),
           ),
         ],
       ),
@@ -59,7 +62,7 @@ class InstrumentCluster extends StatelessWidget {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -71,6 +74,7 @@ class InstrumentCluster extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: ink.withValues(alpha: 0.10),
                         borderRadius: BorderRadius.circular(100),
+                        border: Border.all(color: ink.withValues(alpha: 0.06)),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -81,8 +85,8 @@ class InstrumentCluster extends StatelessWidget {
                             label,
                             style: context.text.labelSmall!.copyWith(
                               color: ink,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.9,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.6,
                             ),
                           ),
                         ],
@@ -93,7 +97,7 @@ class InstrumentCluster extends StatelessWidget {
                       height: 30,
                       padding: const EdgeInsets.symmetric(horizontal: 10),
                       decoration: BoxDecoration(
-                        color: ink.withValues(alpha: 0.10),
+                        color: ink.withValues(alpha: 0.08),
                         borderRadius: BorderRadius.circular(100),
                       ),
                       child: Row(
@@ -102,16 +106,14 @@ class InstrumentCluster extends StatelessWidget {
                           Icon(
                             Icons.tune,
                             size: 13,
-                            color: ink.withValues(alpha: 0.75),
+                            color: ink.withValues(alpha: 0.72),
                           ),
                           const SizedBox(width: 5),
                           Text(
-                            '${state.rideMode.label.toUpperCase()} '
-                            '${state.rideMode.topSpeedKmh}',
+                            '${state.rideMode.label} ${state.rideMode.topSpeedKmh}',
                             style: context.text.labelSmall!.copyWith(
-                              color: ink.withValues(alpha: 0.8),
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.4,
+                              color: ink.withValues(alpha: 0.82),
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                         ],
