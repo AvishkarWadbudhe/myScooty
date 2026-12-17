@@ -103,25 +103,36 @@ class AppCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = context.colors.brightness == Brightness.dark;
-    final bg = color ?? (flat ? context.colors.surface : context.colors.surfaceContainerLow);
+    final surfaces = context.surfaces;
+    final filled = color == null && !flat;
     final content = Container(
       width: double.infinity,
       padding: padding,
       decoration: BoxDecoration(
-        color: bg,
+        color: filled
+            ? surfaces.card
+            : color ??
+                  (flat
+                      ? context.colors.surface
+                      : context.colors.surfaceContainerLow),
         borderRadius: BorderRadius.circular(radius),
         border: Border.fromBorderSide(
           border ??
               BorderSide(
-                color: context.colors.outlineVariant.withValues(
-                  alpha: dark ? 0.45 : 0.8,
-                ),
+                color: dark
+                    ? Colors.white.withValues(alpha: 0.07)
+                    : context.colors.outlineVariant.withValues(alpha: 0.9),
               ),
         ),
-        boxShadow: (!flat && color == null)
+        boxShadow: filled
             ? [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: dark ? 0.20 : 0.035),
+                  color: surfaces.glow.withValues(alpha: dark ? 0.16 : 0.10),
+                  blurRadius: 28,
+                  offset: const Offset(0, 12),
+                ),
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: dark ? 0.28 : 0.035),
                   blurRadius: 16,
                   offset: const Offset(0, 4),
                 ),
@@ -151,6 +162,15 @@ class SectionHeader extends StatelessWidget {
       padding: const EdgeInsets.only(left: 2, right: 2, bottom: 10),
       child: Row(
         children: [
+          Container(
+            width: 4,
+            height: 16,
+            decoration: BoxDecoration(
+              color: context.surfaces.accent,
+              borderRadius: BorderRadius.circular(100),
+            ),
+          ),
+          const SizedBox(width: 9),
           Expanded(
             child: Text(
               title,
@@ -193,10 +213,7 @@ class AppTopBar extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          if (leading != null) ...[
-            leading!,
-            const SizedBox(width: 10),
-          ],
+          if (leading != null) ...[leading!, const SizedBox(width: 10)],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -269,50 +286,53 @@ class AppScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: context.colors.surface,
-      floatingActionButton: fab,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            AppTopBar(
-              title: title,
-              subtitle: subtitle,
-              leading: leading,
-              trailing: trailing,
-              large: largeTitle,
-            ),
-            Expanded(
-              child: ScrollConfiguration(
-                behavior:
-                    ScrollConfiguration.of(context).copyWith(overscroll: false),
-                child: ListView(
-                  controller: scrollController,
-                  padding: EdgeInsets.fromLTRB(
-                    AppSpacing.margin,
-                    topPadding,
-                    AppSpacing.margin,
-                    120 + MediaQuery.paddingOf(context).bottom,
-                  ),
-                  children: [
-                    Align(
-                      alignment: Alignment.topCenter,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          maxWidth: AppSpacing.maxWidth,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: children,
+    return ColoredBox(
+      color: context.surfaces.canvas,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        floatingActionButton: fab,
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              AppTopBar(
+                title: title,
+                subtitle: subtitle,
+                leading: leading,
+                trailing: trailing,
+                large: largeTitle,
+              ),
+              Expanded(
+                child: ScrollConfiguration(
+                  behavior: ScrollConfiguration.of(context)
+                      .copyWith(overscroll: false),
+                  child: ListView(
+                    controller: scrollController,
+                    padding: EdgeInsets.fromLTRB(
+                      AppSpacing.margin,
+                      topPadding,
+                      AppSpacing.margin,
+                      120 + MediaQuery.paddingOf(context).bottom,
+                    ),
+                    children: [
+                      Align(
+                        alignment: Alignment.topCenter,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxWidth: AppSpacing.maxWidth,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: children,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -351,11 +371,8 @@ class ConnectionChip extends StatelessWidget {
       ),
     };
     final live = state.linkPhase == LinkPhase.ready && state.linkLive;
-    final bg = live
-        ? context.colors.primary.withValues(alpha: 0.12)
-        : context.colors.surfaceContainerLow;
     final fg = live
-        ? context.colors.primary
+        ? context.surfaces.onAccent
         : (attention
               ? context.semantic.warning
               : context.colors.onSurfaceVariant);
@@ -366,13 +383,24 @@ class ConnectionChip extends StatelessWidget {
         height: 36,
         padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
-          color: bg,
+          color: live
+              ? context.surfaces.accent
+              : context.colors.surfaceContainerLow,
           borderRadius: BorderRadius.circular(AppShapes.chip),
           border: Border.all(
             color: live
-                ? context.colors.primary.withValues(alpha: 0.18)
-                : context.colors.outlineVariant.withValues(alpha: 0.7),
+                ? Colors.transparent
+                : context.colors.outlineVariant.withValues(alpha: 0.8),
           ),
+          boxShadow: live
+              ? [
+                  BoxShadow(
+                    color: context.surfaces.glow.withValues(alpha: 0.45),
+                    blurRadius: 14,
+                    offset: const Offset(0, 4),
+                  ),
+                ]
+              : null,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -567,13 +595,20 @@ class MetricTile extends StatelessWidget {
     final content = Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: context.colors.surfaceContainerLow,
+        color: context.surfaces.card,
         borderRadius: BorderRadius.circular(AppShapes.tile),
         border: Border.all(
-          color: context.colors.outlineVariant.withValues(
-            alpha: dark ? 0.45 : 0.7,
-          ),
+          color: dark
+              ? Colors.white.withValues(alpha: 0.07)
+              : context.colors.outlineVariant.withValues(alpha: 0.85),
         ),
+        boxShadow: [
+          BoxShadow(
+            color: context.surfaces.glow.withValues(alpha: dark ? 0.10 : 0.06),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -582,11 +617,11 @@ class MetricTile extends StatelessWidget {
           Row(
             children: [
               Container(
-                width: 30,
-                height: 30,
+                width: 32,
+                height: 32,
                 decoration: BoxDecoration(
-                  color: accent.withValues(alpha: dark ? 0.18 : 0.10),
-                  borderRadius: BorderRadius.circular(9),
+                  color: accent.withValues(alpha: dark ? 0.22 : 0.14),
+                  borderRadius: BorderRadius.circular(10),
                 ),
                 child: Icon(icon, size: 16, color: accent),
               ),
@@ -614,10 +649,14 @@ class MetricTile extends StatelessWidget {
             ValueUnit(
               value: value,
               unit: unit,
-              valueStyle: (hero
-                      ? context.text.headlineLarge
-                      : context.text.headlineMedium)!
-                  .copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.4),
+              valueStyle:
+                  (hero
+                          ? context.text.headlineLarge
+                          : context.text.headlineMedium)!
+                      .copyWith(
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.4,
+                      ),
               unitStyle: context.text.titleSmall,
               color: stale ? context.colors.onSurfaceVariant : null,
               unitColor: stale ? context.colors.onSurfaceVariant : null,
@@ -731,13 +770,20 @@ class ListGroup extends StatelessWidget {
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: context.colors.surfaceContainerLow,
+        color: context.surfaces.surface,
         borderRadius: BorderRadius.circular(AppShapes.tile),
         border: Border.all(
-          color: context.colors.outlineVariant.withValues(
-            alpha: dark ? 0.45 : 0.7,
-          ),
+          color: dark
+              ? Colors.white.withValues(alpha: 0.07)
+              : context.colors.outlineVariant.withValues(alpha: 0.85),
         ),
+        boxShadow: [
+          BoxShadow(
+            color: context.surfaces.glow.withValues(alpha: dark ? 0.09 : 0.05),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
+          ),
+        ],
       ),
       child: Material(
         color: Colors.transparent,
@@ -943,10 +989,10 @@ class Segmented extends StatelessWidget {
       height: height,
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: context.colors.surfaceContainer,
+        color: context.surfaces.surface,
         borderRadius: BorderRadius.circular(AppShapes.button),
         border: Border.all(
-          color: context.colors.outlineVariant.withValues(alpha: 0.5),
+          color: context.colors.outlineVariant.withValues(alpha: 0.7),
         ),
       ),
       child: Row(
@@ -961,15 +1007,26 @@ class Segmented extends StatelessWidget {
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: isSelected
-                      ? context.colors.primary
+                      ? context.surfaces.accent
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(AppShapes.button),
+                  boxShadow: isSelected
+                      ? [
+                          BoxShadow(
+                            color: context.surfaces.glow.withValues(
+                              alpha: 0.45,
+                            ),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ]
+                      : null,
                 ),
                 child: Text(
                   labels[index],
                   style: context.text.labelLarge!.copyWith(
                     color: isSelected
-                        ? context.colors.onPrimary
+                        ? context.surfaces.onAccent
                         : context.colors.onSurfaceVariant,
                     fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                   ),
@@ -1027,7 +1084,7 @@ class EmptyState extends StatelessWidget {
 }
 
 /// The MyScooty mark: a lightning-shaped energy bolt over a sweeping road,
-/// painted on the current accent gradient. The mark eases in once when it
+/// painted on the current accent colour. The mark eases in once when it
 /// first appears and follows the selected colour theme.
 class BrandMark extends StatelessWidget {
   const BrandMark({super.key, this.size = 72});
@@ -1035,7 +1092,7 @@ class BrandMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final semantic = context.semantic;
+    final surfaces = context.surfaces;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
       duration: const Duration(milliseconds: 480),
@@ -1052,45 +1109,21 @@ class BrandMark extends StatelessWidget {
         height: size,
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          gradient: semantic.brandGradient,
+          color: surfaces.accent,
           borderRadius: BorderRadius.circular(size * 0.3),
           boxShadow: [
             BoxShadow(
-              color: semantic.brandStart.withValues(alpha: 0.32),
+              color: surfaces.glow.withValues(alpha: 0.45),
               blurRadius: size * 0.34,
               offset: Offset(0, size * 0.10),
             ),
           ],
         ),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned(
-              left: size * 0.08,
-              right: size * 0.08,
-              top: 0,
-              height: size * 0.46,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(size),
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.white.withValues(alpha: 0.28),
-                      Colors.white.withValues(alpha: 0),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            CustomPaint(
-              painter: _MarkPainter(
-                color: semantic.brandInk,
-                accent: Colors.white.withValues(alpha: 0.82),
-              ),
-            ),
-          ],
+        child: CustomPaint(
+          painter: _MarkPainter(
+            color: surfaces.onAccent,
+            accent: Colors.white.withValues(alpha: 0.82),
+          ),
         ),
       ),
     );
@@ -1342,6 +1375,78 @@ class _ExplainSheet extends StatelessWidget {
               ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A primary action filled with the static accent colour.
+class PrimaryButton extends StatelessWidget {
+  const PrimaryButton({
+    super.key,
+    required this.label,
+    this.icon,
+    this.onPressed,
+    this.height = 52,
+    this.expand = true,
+  });
+
+  final String label;
+  final IconData? icon;
+  final VoidCallback? onPressed;
+  final double height;
+  final bool expand;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onPressed != null;
+    final surfaces = context.surfaces;
+    return AnimatedOpacity(
+      duration: const Duration(milliseconds: 180),
+      opacity: enabled ? 1 : 0.5,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: surfaces.accent,
+          borderRadius: BorderRadius.circular(AppShapes.button),
+          boxShadow: enabled
+              ? [
+                  BoxShadow(
+                    color: surfaces.glow.withValues(alpha: 0.45),
+                    blurRadius: 18,
+                    offset: const Offset(0, 8),
+                  ),
+                ]
+              : null,
+        ),
+        child: FilledButton(
+          onPressed: onPressed,
+          style: FilledButton.styleFrom(
+            backgroundColor: Colors.transparent,
+            shadowColor: Colors.transparent,
+            foregroundColor: surfaces.onAccent,
+            minimumSize: Size(expand ? double.infinity : 48, height),
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppShapes.button),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 19),
+                const SizedBox(width: 8),
+              ],
+              Text(
+                label,
+                style: context.text.titleMedium!.copyWith(
+                  color: surfaces.onAccent,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

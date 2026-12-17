@@ -374,7 +374,11 @@ class VidaBleService {
       final services = await device.discoverServices();
       _characteristics.clear();
       for (final service in services) {
+        // Service 2 is the encrypted command channel. Never hold handles to
+        // it, even though GATT discovery enumerates it.
+        if (VidaGattProfile.isForbiddenService(service.uuid)) continue;
         for (final characteristic in service.characteristics) {
+          if (VidaGattProfile.isNeverAccess(characteristic.uuid)) continue;
           _characteristics[characteristic.uuid] = characteristic;
         }
       }
@@ -409,7 +413,7 @@ class VidaBleService {
       if (infoChar != null) {
         try {
           final value = await infoChar.read();
-          final info = _parseInfo(value);
+          final info = decodeVidaTcuInfo(value).summary();
           _frame(
             BleFrameDirection.rx,
             VidaUuids.info,
@@ -757,9 +761,10 @@ class VidaBleService {
   // ---------------------------------------------------------------- ingestion
 
   void _onStatsFrame(List<int> value) {
-    if (value.isEmpty) return;
-    final tag = value.first;
-    final frame = decodeVidaBms(value);
+    final statsFrame = decodeVidaStatsFrame(value);
+    if (statsFrame == null) return;
+    final tag = statsFrame.tag;
+    final frame = statsFrame.bms;
     onStats?.call(tag, List<int>.from(value));
     _frame(
       BleFrameDirection.rx,
@@ -802,26 +807,10 @@ class VidaBleService {
     if (action != null) onButton?.call(action);
   }
 
-  Map<String, String> _parseInfo(List<int> bytes) {
-    String field(int start, int end) {
-      if (bytes.length <= start) return '';
-      final slice = bytes.sublist(start, end.clamp(start, bytes.length));
-      return String.fromCharCodes(slice.where((b) => b > 0)).trim();
-    }
-
-    final info = <String, String>{};
-    final firmware = field(32, 35);
-    final protocol = field(36, 39);
-    final hardware = field(39, 40);
-    if (firmware.isNotEmpty) info['Firmware'] = firmware;
-    if (hardware.isNotEmpty) info['Hardware'] = hardware;
-    if (protocol.isNotEmpty) info['Protocol'] = protocol;
-    return info;
-  }
-
   // ---------------------------------------------------------------- writes
 
   void _queueWrite(Guid uuid, List<int> data, {int attempts = 3}) {
+    if (VidaGattProfile.isNeverAccess(uuid)) return;
     final characteristic = _characteristics[uuid];
     if (characteristic == null) return;
     final payload = List<int>.from(data);
@@ -855,6 +844,7 @@ class VidaBleService {
   /// Serialised GATT read. Stats and vehicle state are notify-only in the
   /// wild, so a periodic read is used as a freshness fallback.
   void _queueRead(Guid uuid, {String detail = 'periodic refresh'}) {
+    if (VidaGattProfile.isNeverAccess(uuid)) return;
     final characteristic = _characteristics[uuid];
     if (characteristic == null) return;
     _writeChain = _writeChain.then((_) async {
@@ -890,7 +880,7 @@ class VidaBleService {
     }
     try {
       final value = await infoChar.read();
-      final info = _parseInfo(value);
+      final info = decodeVidaTcuInfo(value).summary();
       _frame(
         BleFrameDirection.rx,
         VidaUuids.info,

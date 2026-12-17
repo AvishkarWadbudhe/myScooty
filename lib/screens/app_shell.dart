@@ -146,20 +146,25 @@ class _FloatingNav extends StatelessWidget {
       top: false,
       minimum: const EdgeInsets.fromLTRB(16, 0, 16, 10),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
         decoration: BoxDecoration(
-          color: dark
-              ? context.colors.surfaceContainerHigh.withValues(alpha: 0.96)
-              : context.colors.surface.withValues(alpha: 0.96),
+          color: context.surfaces.nav,
           borderRadius: BorderRadius.circular(28),
           border: Border.all(
-            color: context.colors.outlineVariant.withValues(
-              alpha: dark ? 0.45 : 0.8,
-            ),
+            color: dark
+                ? Colors.white.withValues(alpha: 0.09)
+                : context.colors.outlineVariant.withValues(alpha: 0.9),
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: dark ? 0.28 : 0.07),
+              color: context.surfaces.glow.withValues(
+                alpha: dark ? 0.22 : 0.16,
+              ),
+              blurRadius: 30,
+              offset: const Offset(0, 10),
+            ),
+            BoxShadow(
+              color: Colors.black.withValues(alpha: dark ? 0.35 : 0.07),
               blurRadius: 24,
               offset: const Offset(0, 8),
             ),
@@ -196,8 +201,8 @@ class _NavItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = selected
-        ? context.colors.primary
-        : context.colors.onSurfaceVariant.withValues(alpha: 0.85);
+        ? context.surfaces.onAccent
+        : context.colors.onSurfaceVariant.withValues(alpha: 0.9);
     return Pressable(
       onTap: onTap,
       scale: 0.96,
@@ -206,10 +211,17 @@ class _NavItem extends StatelessWidget {
         curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(vertical: 8),
         decoration: BoxDecoration(
-          color: selected
-              ? context.colors.primary.withValues(alpha: 0.10)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(18),
+          color: selected ? context.surfaces.accent : Colors.transparent,
+          borderRadius: BorderRadius.circular(22),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: context.surfaces.glow.withValues(alpha: 0.45),
+                    blurRadius: 14,
+                    offset: const Offset(0, 5),
+                  ),
+                ]
+              : null,
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -225,7 +237,7 @@ class _NavItem extends StatelessWidget {
                 fontSize: 10.5,
                 height: 1,
                 color: color,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
               ),
             ),
           ],

@@ -70,19 +70,18 @@ class NavBanner extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: [
-              context.colors.primaryContainer,
-              Color.alphaBlend(
-                context.colors.primary.withValues(alpha: 0.12),
-                context.colors.surfaceContainer,
-              ),
-            ],
-          ),
+          color: context.surfaces.accentSoft,
           borderRadius: BorderRadius.circular(AppShapes.card),
           border: Border.all(
-            color: context.colors.primary.withValues(alpha: 0.38),
+            color: context.colors.primary.withValues(alpha: 0.30),
           ),
+          boxShadow: [
+            BoxShadow(
+              color: context.surfaces.glow.withValues(alpha: 0.18),
+              blurRadius: 22,
+              offset: const Offset(0, 8),
+            ),
+          ],
         ),
         child: Row(
           children: [
@@ -90,13 +89,20 @@ class NavBanner extends StatelessWidget {
               width: 56,
               height: 56,
               decoration: BoxDecoration(
-                color: context.colors.primary,
-                borderRadius: BorderRadius.circular(16),
+                color: context.surfaces.accent,
+                borderRadius: BorderRadius.circular(18),
+                boxShadow: [
+                  BoxShadow(
+                    color: context.surfaces.glow.withValues(alpha: 0.45),
+                    blurRadius: 14,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
               ),
               child: Icon(
                 maneuverIcon(nav.maneuver),
                 size: 32,
-                color: context.colors.onPrimary,
+                color: context.surfaces.onAccent,
               ),
             ),
             const SizedBox(width: 14),
@@ -113,7 +119,7 @@ class NavBanner extends StatelessWidget {
                         distance.split(' ').first,
                         style: emphasized(
                           context.text.headlineMedium!.copyWith(
-                            color: context.colors.onPrimaryContainer,
+                            color: context.colors.onSurface,
                           ),
                         ),
                       ),
@@ -121,9 +127,7 @@ class NavBanner extends StatelessWidget {
                       Text(
                         distance.split(' ').last,
                         style: context.text.titleSmall!.copyWith(
-                          color: context.colors.onPrimaryContainer.withValues(
-                            alpha: 0.7,
-                          ),
+                          color: context.colors.onSurfaceVariant,
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -133,7 +137,7 @@ class NavBanner extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: context.text.titleSmall!.copyWith(
-                            color: context.colors.onPrimaryContainer,
+                            color: context.colors.onSurface,
                           ),
                         ),
                       ),
@@ -147,9 +151,7 @@ class NavBanner extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: context.text.bodyMedium!.copyWith(
-                          color: context.colors.onPrimaryContainer.withValues(
-                            alpha: 0.8,
-                          ),
+                          color: context.colors.onSurfaceVariant,
                         ),
                       ),
                     ),
@@ -164,9 +166,7 @@ class NavBanner extends StatelessWidget {
                           verdict.label,
                       ].join(' · '),
                       style: context.text.labelSmall!.copyWith(
-                        color: context.colors.onPrimaryContainer.withValues(
-                          alpha: 0.75,
-                        ),
+                        color: context.colors.onSurfaceVariant,
                       ),
                     ),
                   ],
@@ -176,7 +176,7 @@ class NavBanner extends StatelessWidget {
             if (onTap != null)
               Icon(
                 Icons.chevron_right,
-                color: context.colors.onPrimaryContainer.withValues(alpha: 0.5),
+                color: context.colors.onSurfaceVariant.withValues(alpha: 0.7),
               ),
           ],
         ),
@@ -378,83 +378,133 @@ class ParkedMap extends StatelessWidget {
         width: double.infinity,
         child: spot == null
             ? _MapFallback(height: height)
-            : Stack(
-                fit: StackFit.expand,
-                children: [
-                  Image.network(
-                    _staticMapUrl(spot.lat, spot.lng),
-                    fit: BoxFit.cover,
-                    filterQuality: FilterQuality.medium,
-                    loadingBuilder: (context, child, progress) {
-                      if (progress == null) return child;
-                      return const _MapFallback();
-                    },
-                    errorBuilder: (context, error, stack) =>
-                        const _MapFallback(),
-                  ),
-                  // Subtle top/bottom scrim so the pin and map read well.
-                  const DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Color(0x12000000),
-                          Color(0x00000000),
-                          Color(0x22000000),
-                        ],
-                        stops: [0.0, 0.45, 1.0],
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.maxWidth.isFinite
+                      ? constraints.maxWidth
+                      : MediaQuery.sizeOf(context).width;
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      const _MapFallback(showPin: false, showLabel: false),
+                      _OsmTileMap(
+                        lat: spot.lat,
+                        lng: spot.lng,
+                        width: width,
+                        height: height,
                       ),
-                    ),
-                  ),
-                  Align(
-                    alignment: const Alignment(0, -0.18),
-                    child: _Pin(color: context.colors.primary),
-                  ),
-                  Positioned(
-                    right: 10,
-                    bottom: 10,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.45),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        'OpenStreetMap',
-                        style: context.text.labelSmall!.copyWith(
-                          color: Colors.white,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
+                      const Positioned.fill(
+                        child: IgnorePointer(
+                          child: ColoredBox(color: Color(0x12000000)),
                         ),
                       ),
-                    ),
-                  ),
-                ],
+                      Align(
+                        alignment: const Alignment(0, -0.18),
+                        child: _Pin(color: context.colors.primary),
+                      ),
+                      Positioned(
+                        right: 10,
+                        bottom: 10,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '© OpenStreetMap',
+                            style: context.text.labelSmall!.copyWith(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
       ),
     );
   }
+}
 
-  static String _staticMapUrl(double lat, double lng) {
-    final latStr = lat.toStringAsFixed(6);
-    final lngStr = lng.toStringAsFixed(6);
-    // Public OSM static map image (no API key). Centered on parked spot.
-    return 'https://staticmap.openstreetmap.de/staticmap.php'
-        '?center=$latStr,$lngStr'
-        '&zoom=17'
-        '&size=800x400'
-        '&maptype=mapnik'
-        '&markers=$latStr,$lngStr,red-pushpin';
+/// Stitches standard OpenStreetMap raster tiles around the parked point so
+/// the preview works without an API key or a third-party static-map service.
+class _OsmTileMap extends StatelessWidget {
+  const _OsmTileMap({
+    required this.lat,
+    required this.lng,
+    required this.width,
+    required this.height,
+  });
+
+  final double lat;
+  final double lng;
+  final double width;
+  final double height;
+
+  static const int _zoom = 17;
+  static const double _tileSize = 256;
+
+  @override
+  Widget build(BuildContext context) {
+    final count = 1 << _zoom;
+    final tileX = (lng + 180) / 360 * count;
+    final limitedLat = lat.clamp(-85.05112878, 85.05112878);
+    final latRad = limitedLat * math.pi / 180;
+    final tileY =
+        (1 - math.log(math.tan(latRad) + 1 / math.cos(latRad)) / math.pi) /
+        2 *
+        count;
+    final center = Offset(tileX * _tileSize, tileY * _tileSize);
+    final origin = Offset(center.dx - width / 2, center.dy - height / 2);
+    final firstX = (origin.dx / _tileSize).floor();
+    final lastX = ((origin.dx + width) / _tileSize).floor();
+    final firstY = (origin.dy / _tileSize).floor();
+    final lastY = ((origin.dy + height) / _tileSize).floor();
+
+    final tiles = <Widget>[];
+    for (var y = firstY; y <= lastY; y++) {
+      if (y < 0 || y >= count) continue;
+      for (var x = firstX; x <= lastX; x++) {
+        final wrapped = ((x % count) + count) % count;
+        tiles.add(
+          Positioned(
+            left: x * _tileSize - origin.dx,
+            top: y * _tileSize - origin.dy,
+            width: _tileSize,
+            height: _tileSize,
+            child: Image.network(
+              'https://tile.openstreetmap.org/$_zoom/$wrapped/$y.png',
+              fit: BoxFit.cover,
+              filterQuality: FilterQuality.medium,
+              gaplessPlayback: true,
+              headers: const {
+                'User-Agent': 'MyScooty/1.0 (com.project.avi.myscooty)',
+              },
+              loadingBuilder: (context, child, progress) =>
+                  progress == null ? child : const SizedBox.shrink(),
+              errorBuilder: (context, error, stack) => const SizedBox.shrink(),
+            ),
+          ),
+        );
+      }
+    }
+    return ClipRect(child: Stack(children: tiles));
   }
 }
 
 class _MapFallback extends StatelessWidget {
-  const _MapFallback({this.height});
+  const _MapFallback({this.height, this.showPin = true, this.showLabel = true});
+
   final double? height;
+  final bool showPin;
+  final bool showLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -472,20 +522,22 @@ class _MapFallback extends StatelessWidget {
               water: context.colors.tertiary.withValues(alpha: 0.14),
             ),
           ),
-          Align(
-            alignment: const Alignment(0.08, -0.12),
-            child: _Pin(color: context.colors.primary),
-          ),
-          Positioned(
-            left: 12,
-            bottom: 10,
-            child: Text(
-              'Map preview unavailable',
-              style: context.text.labelSmall!.copyWith(
-                color: context.colors.onSurfaceVariant,
+          if (showPin)
+            Align(
+              alignment: const Alignment(0.08, -0.12),
+              child: _Pin(color: context.colors.primary),
+            ),
+          if (showLabel)
+            Positioned(
+              left: 12,
+              bottom: 10,
+              child: Text(
+                'Map preview unavailable',
+                style: context.text.labelSmall!.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
               ),
             ),
-          ),
         ],
       ),
     );

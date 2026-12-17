@@ -8,7 +8,10 @@ import '../models/models.dart';
 /// their frames can be shown and decoded over time.
 abstract final class VidaStatsTags {
   static const int bms = 1;
-  static const List<int> all = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+
+  /// Reference statistics tags listed in the VIDA VX2 Go 3.4 document.
+  /// Tag 12 was not present in the reference list, so it is not probed.
+  static const List<int> all = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13];
 
   static String label(int tag) => switch (tag) {
     1 => 'BMS',
@@ -22,7 +25,7 @@ abstract final class VidaStatsTags {
     9 => 'Alerts',
     10 => 'Network',
     11 => 'ECU',
-    12 => 'ICE faults',
+    12 => 'Reserved',
     13 => 'Status',
     _ => 'Tag $tag',
   };
@@ -43,7 +46,22 @@ abstract final class VidaStatsTags {
 /// Hero Vida TCU protocol, based on public interoperability notes. Only the
 /// plaintext channels are used; the encrypted command service is never touched.
 abstract final class VidaUuids {
+  static final Guid serviceGenericAttribute = Guid(
+    '00001801-0000-1000-8000-00805f9b34fb',
+  );
+  static final Guid serviceGenericAccess = Guid(
+    '00001800-0000-1000-8000-00805f9b34fb',
+  );
+
   static final Guid serviceInfo = Guid('1e5af1a3-fab3-4e33-aafb-331e781ed789');
+
+  /// Service 2: encrypted command channel. Observed in the GATT profile but
+  /// deliberately never read, written, subscribed to or otherwise touched.
+  static final Guid serviceCommands = Guid(
+    '02ce005e-2c40-455d-a079-976d3a35c630',
+  );
+  static final Guid serviceCommand = serviceCommands;
+
   static final Guid serviceCluster = Guid(
     '76f2f660-db96-4e05-a871-53d0e4524e50',
   );
@@ -54,7 +72,14 @@ abstract final class VidaUuids {
   static final Guid phoneHeartbeat = _short(0x0103);
   static final Guid tcuHeartbeat = _short(0x0104);
   static final Guid vehicleState = _short(0x0105);
+
+  /// Optional firmware-update/ESYNC notify characteristic seen on some TCUs;
+  /// not part of the observed VX2 Go 3.4 profile.
   static final Guid esyncState = _short(0x0106);
+
+  static final Guid commandWrite = _short(0x0201);
+  static final Guid commandNotify = _short(0x0202);
+  static final Guid commandIndicate = _short(0x0203);
 
   static final Guid phoneStatus = _short(0x0301);
   static final Guid caller = _short(0x0302);
@@ -85,6 +110,9 @@ abstract final class VidaUuids {
       '0104' => 'tcuHeartbeat',
       '0105' => 'vehicleState',
       '0106' => 'esyncState',
+      '0201' => 'commandWrite',
+      '0202' => 'commandNotify',
+      '0203' => 'commandIndicate',
       '0301' => 'phoneStatus',
       '0302' => 'caller',
       '0303' => 'nav',
@@ -98,6 +126,7 @@ abstract final class VidaUuids {
     };
     if (name != null) return '$name (0x$short)';
     if (id == serviceInfo.str128.toLowerCase()) return 'serviceInfo';
+    if (id == serviceCommands.str128.toLowerCase()) return 'serviceCommands';
     if (id == serviceCluster.str128.toLowerCase()) return 'serviceCluster';
     if (id == serviceStats.str128.toLowerCase()) return 'serviceStats';
     return 'gatt ${uuid.str128.substring(0, 8)}';
@@ -105,6 +134,197 @@ abstract final class VidaUuids {
 
   /// The service UUID a Vida TCU advertises.
   static final Guid advertisementService = serviceInfo;
+}
+
+/// One observed characteristic in the shared VIDA GATT profile.
+class VidaGattCharacteristicSpec {
+  const VidaGattCharacteristicSpec({
+    required this.short,
+    required this.name,
+    required this.properties,
+    this.confidence = VidaConfidence.observed,
+    this.neverAccess = false,
+  });
+
+  final int short;
+  final String name;
+  final List<String> properties;
+  final VidaConfidence confidence;
+
+  /// True for the encrypted command service; no GATT operation is allowed.
+  final bool neverAccess;
+
+  Guid get uuid => VidaUuids._short(short);
+  String get shortHex => short.toRadixString(16).padLeft(4, '0');
+}
+
+/// One observed service and its characteristics from the VX2 Go 3.4 profile.
+class VidaGattServiceSpec {
+  const VidaGattServiceSpec({
+    required this.uuid,
+    required this.name,
+    required this.confidence,
+    required this.characteristics,
+    this.neverAccess = false,
+    this.roleUnconfirmed = false,
+  });
+
+  final Guid uuid;
+  final String name;
+  final VidaConfidence confidence;
+  final List<VidaGattCharacteristicSpec> characteristics;
+  final bool neverAccess;
+  final bool roleUnconfirmed;
+}
+
+/// Single source of truth for the UUIDs, permissions and confidence labels
+/// observed in the VIDA VX2 Go 3.4 BLE profile.
+abstract final class VidaGattProfile {
+  static final List<VidaGattServiceSpec> services = [
+    VidaGattServiceSpec(
+      uuid: VidaUuids.serviceInfo,
+      name: 'TCU information / state',
+      confidence: VidaConfidence.reference,
+      characteristics: [
+        const VidaGattCharacteristicSpec(
+          short: 0x0101,
+          name: 'info',
+          properties: ['read'],
+        ),
+        const VidaGattCharacteristicSpec(
+          short: 0x0102,
+          name: 'phoneOs',
+          properties: ['write'],
+        ),
+        const VidaGattCharacteristicSpec(
+          short: 0x0103,
+          name: 'phoneHeartbeat',
+          properties: ['write'],
+        ),
+        const VidaGattCharacteristicSpec(
+          short: 0x0104,
+          name: 'tcuHeartbeat',
+          properties: ['read', 'notify'],
+        ),
+        const VidaGattCharacteristicSpec(
+          short: 0x0105,
+          name: 'vehicleState',
+          properties: ['read', 'notify'],
+        ),
+      ],
+    ),
+    VidaGattServiceSpec(
+      uuid: VidaUuids.serviceCommands,
+      name: 'Encrypted commands (never used)',
+      confidence: VidaConfidence.unconfirmed,
+      neverAccess: true,
+      roleUnconfirmed: true,
+      characteristics: [
+        const VidaGattCharacteristicSpec(
+          short: 0x0201,
+          name: 'commandWrite',
+          properties: ['write'],
+          neverAccess: true,
+          confidence: VidaConfidence.unconfirmed,
+        ),
+        const VidaGattCharacteristicSpec(
+          short: 0x0202,
+          name: 'commandNotify',
+          properties: ['read', 'notify'],
+          neverAccess: true,
+          confidence: VidaConfidence.unconfirmed,
+        ),
+        const VidaGattCharacteristicSpec(
+          short: 0x0203,
+          name: 'commandIndicate',
+          properties: ['read', 'indicate'],
+          neverAccess: true,
+          confidence: VidaConfidence.unconfirmed,
+        ),
+      ],
+    ),
+    VidaGattServiceSpec(
+      uuid: VidaUuids.serviceCluster,
+      name: 'Instrument cluster',
+      confidence: VidaConfidence.observed,
+      roleUnconfirmed: true,
+      characteristics: const [
+        VidaGattCharacteristicSpec(
+          short: 0x0301,
+          name: 'phoneStatus',
+          properties: ['write'],
+          confidence: VidaConfidence.reference,
+        ),
+        VidaGattCharacteristicSpec(
+          short: 0x0302,
+          name: 'caller',
+          properties: ['write'],
+          confidence: VidaConfidence.reference,
+        ),
+        VidaGattCharacteristicSpec(
+          short: 0x0303,
+          name: 'nav',
+          properties: ['write'],
+          confidence: VidaConfidence.reference,
+        ),
+        VidaGattCharacteristicSpec(
+          short: 0x0304,
+          name: 'musicState',
+          properties: ['write'],
+          confidence: VidaConfidence.reference,
+        ),
+        VidaGattCharacteristicSpec(
+          short: 0x0305,
+          name: 'song',
+          properties: ['write'],
+          confidence: VidaConfidence.reference,
+        ),
+        VidaGattCharacteristicSpec(
+          short: 0x0306,
+          name: 'handlebar',
+          properties: ['read', 'indicate'],
+        ),
+        VidaGattCharacteristicSpec(
+          short: 0x0307,
+          name: 'voice',
+          properties: ['write'],
+          confidence: VidaConfidence.reference,
+        ),
+      ],
+    ),
+    VidaGattServiceSpec(
+      uuid: VidaUuids.serviceStats,
+      name: 'Vehicle statistics / BMS',
+      confidence: VidaConfidence.reference,
+      characteristics: const [
+        VidaGattCharacteristicSpec(
+          short: 0x0401,
+          name: 'statsRequest',
+          properties: ['write'],
+          confidence: VidaConfidence.reference,
+        ),
+        VidaGattCharacteristicSpec(
+          short: 0x0402,
+          name: 'statsFrames',
+          properties: ['read', 'notify'],
+          confidence: VidaConfidence.reference,
+        ),
+      ],
+    ),
+  ];
+
+  static bool isForbiddenService(Guid uuid) =>
+      uuid == VidaUuids.serviceCommands;
+
+  static bool isNeverAccess(Guid uuid) {
+    if (isForbiddenService(uuid)) return true;
+    for (final service in services) {
+      for (final c in service.characteristics) {
+        if (c.neverAccess && c.uuid == uuid) return true;
+      }
+    }
+    return false;
+  }
 }
 
 class VidaPackFrame {
@@ -129,15 +349,30 @@ class VidaBmsFrame {
     required this.front,
     required this.rear,
     required this.charging,
+    this.chargeTimeRaw,
   });
 
   final VidaPackFrame total;
   final VidaPackFrame front;
   final VidaPackFrame rear;
   final bool charging;
+
+  /// Raw 12-bit charging-time field from bytes 7 and the high nibble of byte 8.
+  /// The unit is not validated on the VX2 Go 3.4, so no duration is inferred.
+  final int? chargeTimeRaw;
+
+  int? get bmsStatus => total.status;
+  int? get pack1Status => front.status;
+  int? get pack2Status => rear.status;
+  int? get chargingTimeRaw => chargeTimeRaw;
 }
 
-/// Decodes a 26-byte stats frame with tag 1 (BMS).
+/// Decodes a 26-byte (or MTU-padded, at least 26-byte) stats frame with tag 1.
+///
+/// Layout follows the VIDA VX2 Go 3.4 reference mapping:
+/// byte 0 tag; 1–2 battery health; 3–4 average charge; 5–6 temperature;
+/// 7–8 charge time/status; 9 pack-status flags; 10–17 pack 1; 18–25 pack 2.
+/// Percentages are raw / 100 and temperature is raw / 100 - 40 °C.
 VidaBmsFrame? decodeVidaBms(List<int> bytes) {
   if (bytes.length < 26 || bytes[0] != 1) return null;
 
@@ -146,9 +381,9 @@ VidaBmsFrame? decodeVidaBms(List<int> bytes) {
   double? percent(int index) {
     if (index + 1 >= bytes.length) return null;
     final raw = u16(index);
-    if (raw == 0 || raw > 0x2710) return null;
+    if (raw == 0 || raw > 10000) return null;
     final value = raw / 100;
-    return value <= 100 ? value : value / 10;
+    return value <= 100 ? value : null;
   }
 
   double? temp(int index) {
@@ -163,20 +398,23 @@ VidaBmsFrame? decodeVidaBms(List<int> bytes) {
   VidaPackFrame pack(int base) => VidaPackFrame(
     health: percent(base),
     soc: percent(base + 2),
+    // Bytes base+4..base+5 are pack information in the reference frame but
+    // their semantic name is not yet validated; keep the raw scaled reading
+    // exposed as energy rather than claiming voltage or current.
     energy: percent(base + 4),
     temperatureC: temp(base + 6),
-    status: bytes[base + 7] >> 4,
+    status: null,
   );
 
   final status = bytes[8] & 0x0F;
-  final pack1Status = bytes[9] >> 4;
+  final pack1Status = (bytes[9] >> 4) & 0x0F;
   final pack2Status = bytes[9] & 0x0F;
-  final totalSoc = percent(3);
+  final chargeTime = ((bytes[7] & 0xFF) << 4) | ((bytes[8] >> 4) & 0x0F);
   final front = pack(10);
   final rear = pack(18);
   final total = VidaPackFrame(
     health: percent(1),
-    soc: totalSoc,
+    soc: percent(3),
     energy: null,
     temperatureC: temp(5),
     status: status,
@@ -202,6 +440,49 @@ VidaBmsFrame? decodeVidaBms(List<int> bytes) {
       status: pack2Status,
     ),
     charging: charging,
+    chargeTimeRaw: chargeTime == 0 ? null : chargeTime,
+  );
+}
+
+/// Alias with an explicit frame name for callers following the protocol
+/// document naming.
+VidaBmsFrame? decodeVidaBmsFrame(List<int> bytes) => decodeVidaBms(bytes);
+
+/// Generic stats frame wrapper (0x0402). Unknown tags are preserved raw and
+/// never guessed. Only tag 1 (BMS) currently has a documented layout.
+class VidaStatsFrame {
+  const VidaStatsFrame({
+    required this.tag,
+    required this.payload,
+    required this.bms,
+    required this.confidence,
+  });
+
+  final int tag;
+  final List<int> payload;
+  final VidaBmsFrame? bms;
+  final VidaConfidence confidence;
+}
+
+VidaStatsFrame? decodeVidaStatsFrame(List<int> bytes) {
+  if (bytes.isEmpty) return null;
+  final tag = bytes[0];
+  if (tag == 1) {
+    final bms = decodeVidaBms(bytes);
+    return VidaStatsFrame(
+      tag: tag,
+      payload: List<int>.unmodifiable(bytes),
+      bms: bms,
+      confidence: bms == null
+          ? VidaConfidence.unconfirmed
+          : VidaConfidence.reference,
+    );
+  }
+  return VidaStatsFrame(
+    tag: tag,
+    payload: List<int>.unmodifiable(bytes),
+    bms: null,
+    confidence: VidaConfidence.unconfirmed,
   );
 }
 
@@ -220,6 +501,63 @@ BatterySnapshot batteryFromFrame(VidaBmsFrame frame, DateTime now) {
     rear: pack(frame.rear),
     fresh: true,
     charging: frame.charging,
+    chargeTimeRaw: frame.chargeTimeRaw,
+  );
+}
+
+/// Decoded TCU information from characteristic 0x0101 (observed ≥ 53 bytes on
+/// the reference VX2). IMEI and VIN are identity fields: callers must not log
+/// or include them in shared diagnostics.
+class VidaTcuInfo {
+  const VidaTcuInfo({
+    this.imei,
+    this.vin,
+    this.firmware,
+    this.protocolVersion,
+    this.hardwareVersion,
+    this.partNumber,
+  });
+
+  final String? imei;
+  final String? vin;
+  final String? firmware;
+  final String? protocolVersion;
+  final String? hardwareVersion;
+  final String? partNumber;
+
+  /// Safe map for diagnostics, never including IMEI or VIN.
+  Map<String, String> summary() {
+    final info = <String, String>{};
+    if ((firmware ?? '').isNotEmpty) info['Firmware'] = firmware!;
+    if ((protocolVersion ?? '').isNotEmpty) {
+      info['Protocol'] = protocolVersion!;
+    }
+    if ((hardwareVersion ?? '').isNotEmpty) info['Hardware'] = hardwareVersion!;
+    if ((partNumber ?? '').isNotEmpty) info['Part number'] = partNumber!;
+    return info;
+  }
+}
+
+VidaTcuInfo decodeVidaTcuInfo(List<int> bytes) {
+  String field(int start, int end) {
+    if (bytes.length <= start || start >= end) return '';
+    final slice = bytes.sublist(start, end.clamp(start, bytes.length));
+    return String.fromCharCodes(slice.where((b) => b >= 0x20 && b <= 0x7E))
+        .trim();
+  }
+
+  String? nonEmpty(int start, int end) {
+    final value = field(start, end);
+    return value.isEmpty ? null : value;
+  }
+
+  return VidaTcuInfo(
+    imei: nonEmpty(0, 15),
+    vin: nonEmpty(15, 32),
+    firmware: nonEmpty(32, 35),
+    protocolVersion: nonEmpty(36, 39),
+    hardwareVersion: nonEmpty(39, 40),
+    partNumber: nonEmpty(40, 53),
   );
 }
 
@@ -229,13 +567,16 @@ VehicleStatus decodeVidaVehicleState(List<int> bytes) {
   final b0 = bytes[0];
   final lock = (b0 >> 2) & 0x0F;
   final speedLimit = bytes[4];
-  final rideMode = bytes.length > 2 ? (bytes[2] >> 4) & 0x0F : null;
+  final rideMode = (bytes[2] >> 4) & 0x0F;
+  final b3 = bytes[3];
   return VehicleStatus(
     ignitionOn: (b0 & 0x80) != 0,
     immobilised: (b0 & 0x40) != 0,
     handleLocked: lock == 1,
     speedLimitKmh: speedLimit > 0 ? speedLimit : null,
     rideModeCode: rideMode,
+    regenerationLevel: (b3 >> 4) & 0x0F,
+    accelerationLevel: b3 & 0x0F,
   );
 }
 
@@ -416,7 +757,12 @@ List<int> vidaSong(String title, String artist) {
   return [..._ascii(title, 14), ..._ascii(artist, 14)];
 }
 
-/// 4-byte subscription request for stats tag [tag]; period in ms (multiple of 100).
+/// Reference subscription request for BMS tag 1 at 200 ms period:
+/// `01 01 00 C8` (VIDA VX2 Go 3.4 reference mapping).
+const List<int> vidaBmsSubscription = [0x01, 0x01, 0x00, 0xC8];
+
+/// 4-byte subscription request for stats tag [tag]; period in ms (multiple of
+/// 100). Only the low byte of the period is carried by the reference frame.
 List<int> vidaStatsSubscribe(int tag, int periodMs, {bool enable = true}) {
   final period = (periodMs ~/ 100) * 100;
   return [tag & 0xFF, enable ? 1 : 0, 0x00, period & 0xFF];

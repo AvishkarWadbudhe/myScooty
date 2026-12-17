@@ -287,7 +287,7 @@ class Storage {
       final raw = settings['accent_theme'] as String?;
       restoredAccent = AccentTheme.values.firstWhere(
         (value) => value.name == raw,
-        orElse: () => AccentTheme.ember,
+        orElse: () => AccentTheme.defaultAccent,
       );
     }
     if (settings.containsKey('gradient_theme')) {
@@ -359,7 +359,7 @@ class Storage {
     final raw = _prefs.getString('accent_theme');
     return AccentTheme.values.firstWhere(
       (accent) => accent.name == raw,
-      orElse: () => AccentTheme.ember,
+      orElse: () => AccentTheme.defaultAccent,
     );
   }
 

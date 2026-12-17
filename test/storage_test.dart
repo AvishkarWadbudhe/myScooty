@@ -14,7 +14,7 @@ void main() {
     final storage = await Storage.open();
 
     expect(storage.themeMode, AppThemeMode.system);
-    expect(storage.accentTheme, AccentTheme.ember);
+    expect(storage.accentTheme, AccentTheme.mint);
     expect(storage.gradients, isTrue);
 
     await storage.setThemeMode(AppThemeMode.dark);

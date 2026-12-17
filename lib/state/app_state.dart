@@ -79,7 +79,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   AppThemeMode _themeMode = AppThemeMode.system;
   AppThemeMode get themeMode => _themeMode;
 
-  AccentTheme _accentTheme = AccentTheme.ember;
+  AccentTheme _accentTheme = AccentTheme.defaultAccent;
   AccentTheme get accentTheme => _accentTheme;
 
   bool _useGradients = true;
@@ -103,6 +103,16 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   String? get deviceName => _deviceName;
   bool _linkLive = false;
   bool get linkLive => _linkLive;
+
+  /// Last time a validated telemetry frame (BMS or vehicle state) arrived.
+  /// While the link stays up but frames stop, readings become stale instead of
+  /// being shown as live.
+  DateTime? _lastTelemetryAt;
+  DateTime? get lastTelemetryAt => _lastTelemetryAt;
+  static const Duration telemetryStaleAfter = Duration(seconds: 5);
+  bool get telemetryStale =>
+      _lastTelemetryAt == null ||
+      _now.difference(_lastTelemetryAt!) > telemetryStaleAfter;
 
   /// Android owns the link, GPS ride and parked spot in a foreground service
   /// while this is true. The in-app tracker stays idle so data is never written
@@ -160,6 +170,40 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   VehicleStatus _vehicle = const VehicleStatus();
   VehicleStatus get vehicle => _vehicle;
+
+  /// Protocol-level telemetry snapshot. Unknown values remain null and the
+  /// snapshot carries its source and confidence rather than fabricating data.
+  VidaTelemetry get telemetry {
+    PackSnapshot? pack(PackSnapshot p) => p.updatedAt > 0 ? p : null;
+    final hasEcuData =
+        _battery.hasData ||
+        _vehicle.rideModeCode != null ||
+        _vehicle.speedLimitKmh != null ||
+        _vehicle.ignitionOn != null;
+    return VidaTelemetry(
+      connected: connected && _linkLive,
+      lastUpdated: _lastTelemetryAt,
+      batteryChargePercent: _battery.socOrPackAverage,
+      batteryHealthPercent: _battery.health,
+      batteryTemperatureC: _battery.temperatureC,
+      batteryVoltageV: null,
+      batteryCurrentA: null,
+      pack1: pack(_battery.front),
+      pack2: pack(_battery.rear),
+      speedKmh: _gpsSpeed,
+      odometerKm: odometerKm,
+      rideMode: reportedRideMode,
+      estimatedRangeKm: _range?.km,
+      charging: _battery.charging || _chargingByTrend,
+      chargeTimeRaw: _battery.chargeTimeRaw,
+      source: hasEcuData
+          ? VidaTelemetrySource.ecuReported
+          : VidaTelemetrySource.locallyCalculated,
+      confidence: _battery.hasData
+          ? VidaConfidence.reference
+          : VidaConfidence.unconfirmed,
+    );
+  }
 
   RangeEstimate? _range;
   RangeEstimate? get range => _range;
@@ -234,7 +278,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   List<Ride> get rides => _realRides;
   List<ChargingSession> get chargingSessions => _realSessions;
-  List<TelemetryPoint> get telemetry => const [];
+  List<TelemetryPoint> get telemetryPoints => const [];
 
   Ride? get lastRide => rides.isEmpty ? null : rides.first;
 
@@ -367,10 +411,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         try {
           final decoded = jsonDecode(rawRides) as List;
           _realRides = decoded
-              .map(
-                (raw) =>
-                    Ride.fromJson((raw as Map).cast<String, Object?>()),
-              )
+              .map((raw) => Ride.fromJson((raw as Map).cast<String, Object?>()))
               .toList();
         } catch (_) {
           // Keep the last known list if a native write was mid-flight.
@@ -400,11 +441,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _ => LinkPhase.idle,
   };
 
-  static BleFrameDirection _directionFrom(String? direction) => switch (direction) {
-    'tx' => BleFrameDirection.tx,
-    'rx' => BleFrameDirection.rx,
-    _ => BleFrameDirection.event,
-  };
+  static BleFrameDirection _directionFrom(String? direction) =>
+      switch (direction) {
+        'tx' => BleFrameDirection.tx,
+        'rx' => BleFrameDirection.rx,
+        _ => BleFrameDirection.event,
+      };
 
   Future<void> _pushCuesToService({bool force = false}) async {
     if (!force && !_serviceOwnsRides) return;
@@ -474,7 +516,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     switch (event['type']) {
       case 'state':
         final phase = _phaseFrom(event['phase'] as String?);
-        final finished = phase == LinkPhase.idle && event['reconnecting'] != true;
+        final finished =
+            phase == LinkPhase.idle && event['reconnecting'] != true;
         if (finished) _serviceOwnsRides = false;
         _onLink(
           phase,
@@ -494,8 +537,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
             ),
             direction: _directionFrom(event['direction'] as String?),
             label: event['label'] as String? ?? '',
-            bytes: (event['bytes'] as List?)
-                    ?.map((byte) => (byte as num).toInt()).toList() ??
+            bytes:
+                (event['bytes'] as List?)
+                    ?.map((byte) => (byte as num).toInt())
+                    .toList() ??
                 const <int>[],
             detail: event['detail'] as String? ?? '',
             isError: event['isError'] == true,
@@ -504,7 +549,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       case 'stats':
         final tag = (event['tag'] as num?)?.toInt();
         final bytes = (event['bytes'] as List?)
-            ?.map((byte) => (byte as num).toInt()).toList();
+            ?.map((byte) => (byte as num).toInt())
+            .toList();
         if (tag == null || bytes == null) return;
         _onStats(tag, bytes);
         if (tag == VidaStatsTags.bms) {
@@ -515,11 +561,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         }
       case 'vehicle':
         final bytes = (event['bytes'] as List?)
-            ?.map((byte) => (byte as num).toInt()).toList();
+            ?.map((byte) => (byte as num).toInt())
+            .toList();
         if (bytes != null) _onVehicle(decodeVidaVehicleState(bytes));
       case 'handlebar':
         final bytes = (event['bytes'] as List?)
-            ?.map((byte) => (byte as num).toInt()).toList();
+            ?.map((byte) => (byte as num).toInt())
+            .toList();
         if (bytes == null) return;
         final action = decodeHandlebar(bytes);
         if (action != null) _onHandlebar(action);
@@ -527,8 +575,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         final raw = event['info'] as Map?;
         if (raw == null) return;
         _tcuInfo = {
-          for (final entry in raw.entries)
-            '${entry.key}': '${entry.value}',
+          for (final entry in raw.entries) '${entry.key}': '${entry.value}',
         };
         notifyListeners();
       case 'location':
@@ -686,6 +733,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
             : now.difference(ride.startedAt!).inSeconds,
       );
     }
+    if (_linkPhase == LinkPhase.ready) {
+      _linkLive =
+          _lastTelemetryAt != null &&
+          now.difference(_lastTelemetryAt!) <= telemetryStaleAfter;
+    }
     _maybeRecordRide(now);
     _estimateRealRange();
     if (_serviceOwnsRides && _now.second % 5 == 0) {
@@ -705,7 +757,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void _maybeRecordRide(DateTime now) {
     if (_serviceOwnsRides || !connected) return;
     final lastFix = _lastLocationAt;
-    final fixAgeS = lastFix == null ? 999999 : now.difference(lastFix).inSeconds;
+    final fixAgeS = lastFix == null
+        ? 999999
+        : now.difference(lastFix).inSeconds;
     final moving = _gpsSpeed > 4 && fixAgeS <= 12;
 
     if (moving) {
@@ -786,7 +840,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _reconnecting = reconnecting;
     _linkError = error;
     _deviceName = deviceName ?? _deviceName;
-    _linkLive = phase == LinkPhase.ready;
+    _linkLive =
+        phase == LinkPhase.ready &&
+        _lastTelemetryAt != null &&
+        DateTime.now().difference(_lastTelemetryAt!) <= telemetryStaleAfter;
     if (phase == LinkPhase.ready && was != LinkPhase.ready) {
       _sweepToken++;
       _stationarySince = null;
@@ -826,6 +883,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
     final shown = battery.copyWith(fresh: true, charging: _rawCharging);
     _battery = shown;
+    _lastTelemetryAt = DateTime.now();
     _linkLive = true;
     _trackChargingFromBattery(shown);
     _estimateRealRange();
@@ -871,6 +929,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void _onVehicle(VehicleStatus status) {
     final odometer = status.odometerKm ?? _vehicle.odometerKm;
     _vehicle = status.copyWith(odometerKm: odometer);
+    _lastTelemetryAt = DateTime.now();
+    _linkLive = true;
     _tracker.setMode(reportedRideMode);
     _estimateRealRange();
     notifyListeners();
@@ -1223,10 +1283,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       vidaPhoneStatus(now: DateTime.now(), call: CallPhase.ringing),
     );
     _log('Test call sent to the cluster');
-    unawaited(Future<void>.delayed(const Duration(seconds: 6), () async {
-      await _fg.write('0302', vidaCaller(''));
-      await _fg.write('0301', vidaPhoneStatus(now: DateTime.now()));
-    }));
+    unawaited(
+      Future<void>.delayed(const Duration(seconds: 6), () async {
+        await _fg.write('0302', vidaCaller(''));
+        await _fg.write('0301', vidaPhoneStatus(now: DateTime.now()));
+      }),
+    );
   }
 
   Future<void> sendTestNavigation() async {
@@ -1248,10 +1310,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> sendTestMusic() async {
     if (!_serviceOwnsRides) return _ble.sendTestMusic();
     await _fg.write('0305', vidaSong('Test song', 'MyScooty'));
-    await _fg.write(
-      '0304',
-      vidaMusicState(playing: true, progressPercent: 10),
-    );
+    await _fg.write('0304', vidaMusicState(playing: true, progressPercent: 10));
     _log('Test song sent to the cluster');
   }
 

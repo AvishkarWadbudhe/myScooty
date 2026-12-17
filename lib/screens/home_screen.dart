@@ -399,7 +399,7 @@ class HomeScreen extends StatelessWidget {
     final efficiency = state.efficiency;
     final soc = state.battery.socOrPackAverage;
     final mode = range?.mode ?? state.rideMode;
-    final spark = bucketAverages(state.telemetry, (point) => point.rangeKm, 24);
+    final spark = bucketAverages(state.telemetryPoints, (point) => point.rangeKm, 24);
     showExplain(
       context,
       ExplainData(
@@ -455,7 +455,7 @@ class HomeScreen extends StatelessWidget {
     final battery = state.battery;
     final health = battery.health;
     final soc = battery.socOrPackAverage;
-    final spark = bucketAverages(state.telemetry, (point) => point.soc, 24);
+    final spark = bucketAverages(state.telemetryPoints, (point) => point.soc, 24);
     showExplain(
       context,
       ExplainData(
@@ -515,6 +515,29 @@ class HomeScreen extends StatelessWidget {
             battery.temperatureC == null
                 ? Fmt.none
                 : '${battery.temperatureC!.toStringAsFixed(0)} °C',
+          ),
+          ExplainRow(
+            'Battery voltage',
+            state.telemetry.batteryVoltageV == null
+                ? Fmt.none
+                : '${state.telemetry.batteryVoltageV!.toStringAsFixed(1)} V',
+            note: state.telemetry.batteryVoltageV == null
+                ? 'Not reported by this protocol yet'
+                : null,
+          ),
+          ExplainRow(
+            'Battery current',
+            state.telemetry.batteryCurrentA == null
+                ? Fmt.none
+                : '${state.telemetry.batteryCurrentA!.toStringAsFixed(1)} A',
+            note: state.telemetry.batteryCurrentA == null
+                ? 'Not reported by this protocol yet'
+                : null,
+          ),
+          ExplainRow(
+            'BMS decode',
+            state.telemetry.confidence.label,
+            note: 'VIDA VX2 reference mapping',
           ),
         ],
         spark: spark,

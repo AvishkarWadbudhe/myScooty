@@ -464,35 +464,6 @@ class MoreScreen extends StatelessWidget {
                     ),
                 ],
               ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  IconCircle(
-                    icon: Icons.gradient,
-                    background: context.colors.surfaceContainerHigh,
-                    color: context.colors.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Gradient colours', style: context.text.bodyLarge),
-                        Text(
-                          'Blend the accent across heroes and the logo',
-                          style: context.text.bodySmall!.copyWith(
-                            color: context.colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Switch(
-                    value: state.useGradients,
-                    onChanged: state.setUseGradients,
-                  ),
-                ],
-              ),
             ],
           ),
         ),
@@ -581,7 +552,7 @@ class MoreScreen extends StatelessWidget {
               _InfoRow(label: entry.key, value: entry.value),
             _InfoRow(
               label: 'Services',
-              value: 'Info, cluster, stats · read only',
+              value: 'Info, cluster display, stats · command service unused',
             ),
             const SizedBox(height: 8),
             Text(
@@ -840,7 +811,7 @@ class _AccentSwatch extends StatelessWidget {
             width: 46,
             height: 46,
             decoration: BoxDecoration(
-              gradient: palette.gradient,
+              color: palette.accent,
               borderRadius: BorderRadius.circular(15),
               border: Border.all(
                 color: selected
@@ -851,7 +822,7 @@ class _AccentSwatch extends StatelessWidget {
               boxShadow: selected
                   ? [
                       BoxShadow(
-                        color: palette.seed.withValues(alpha: 0.35),
+                        color: palette.accent.withValues(alpha: 0.35),
                         blurRadius: 14,
                         offset: const Offset(0, 6),
                       ),

@@ -37,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 /**
  * Owns the GATT link to one Vida TCU and the phone's GPS while the scooter is
@@ -54,10 +55,18 @@ class VidaBleForegroundService : Service(), LocationListener {
         private const val PREFS = "FlutterSharedPreferences"
         private const val PREFIX = "flutter."
         private const val CHANNEL_ID = "myscooty_ble_link"
+        private const val ACTIVITY_CHANNEL_ID = "myscooty_activity"
         private const val NOTIFICATION_ID = 8701
+        private const val SERVICE_NOTICE_ID = 8710
+        private const val CONNECTED_NOTICE_ID = 8711
+        private const val RIDE_NOTICE_ID = 8712
+        private const val PARKED_NOTICE_ID = 8713
+        private const val RIDE_SAVED_NOTICE_ID = 8714
+        private const val DISCONNECTED_NOTICE_ID = 8715
         private const val ACTION_START = "com.project.avi.myscooty.BLE_START"
         private const val ACTION_STOP = "com.project.avi.myscooty.BLE_STOP"
         private const val CCCD = "00002902-0000-1000-8000-00805f9b34fb"
+        private const val ENCRYPTED_SERVICE = "02ce005e-2c40-455d-a079-976d3a35c630"
 
         private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -91,9 +100,6 @@ class VidaBleForegroundService : Service(), LocationListener {
             ) return false
             if (!has(context, Manifest.permission.ACCESS_FINE_LOCATION) &&
                 !has(context, Manifest.permission.ACCESS_COARSE_LOCATION)
-            ) return false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                !has(context, Manifest.permission.POST_NOTIFICATIONS)
             ) return false
             val intent = Intent(context, VidaBleForegroundService::class.java).apply {
                 action = ACTION_START
@@ -182,6 +188,7 @@ class VidaBleForegroundService : Service(), LocationListener {
     private var ready = false
     private var retryUsed = false
     private var stopping = false
+    private var disconnectedNotified = false
 
     private var lastSoc: Double? = null
     private var lastHandlebarAt = 0L
@@ -254,6 +261,15 @@ class VidaBleForegroundService : Service(), LocationListener {
                 deviceId = intent.getStringExtra("deviceId")
                 deviceName = intent.getStringExtra("deviceName") ?: "Scooter"
                 startPlace = intent.getStringExtra("startPlace")
+                disconnectedNotified = false
+                cancelNotice(CONNECTED_NOTICE_ID)
+                cancelNotice(DISCONNECTED_NOTICE_ID)
+                updateNotification("Connecting to $deviceName", "MyScooty BLE service is running")
+                notifyActivity(
+                    SERVICE_NOTICE_ID,
+                    "MyScooty BLE service running",
+                    "Connecting to $deviceName in the background",
+                )
                 connect()
             }
             else -> if (!linkActive) stopSelf()
@@ -273,6 +289,16 @@ class VidaBleForegroundService : Service(), LocationListener {
         closeGatt()
         finishRide()
         bleExecutor.shutdown()
+        cancelNotice(SERVICE_NOTICE_ID)
+        cancelNotice(CONNECTED_NOTICE_ID)
+        cancelNotice(RIDE_NOTICE_ID)
+        if (!disconnectedNotified) {
+            notifyActivity(
+                DISCONNECTED_NOTICE_ID,
+                "Scooter disconnected",
+                "MyScooty stopped the background link to ${deviceName ?: "your scooter"}",
+            )
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -371,9 +397,14 @@ class VidaBleForegroundService : Service(), LocationListener {
             }
             chars.clear()
             for (service in g.services) {
+                // Service 2 is the encrypted command channel; never keep
+                // handles to it even though GATT discovery lists it.
+                if (service.uuid.toString().equals(ENCRYPTED_SERVICE, ignoreCase = true)) continue
                 for (characteristic in service.characteristics) {
                     val short = shortCode(characteristic.uuid)
-                    if (short != null) chars[short] = characteristic
+                    if (short != null && !short.startsWith("02")) {
+                        chars[short] = characteristic
+                    }
                 }
             }
             frame(
@@ -399,6 +430,7 @@ class VidaBleForegroundService : Service(), LocationListener {
             }
             ready = true
             phase = "ready"
+            disconnectedNotified = false
             emitState("ready")
             log("Scooter connected")
             mainHandler.post(phoneStatusTick)
@@ -407,6 +439,13 @@ class VidaBleForegroundService : Service(), LocationListener {
             resetWatchdog()
             startLocation()
             updateNotification("Scooter connected", "Recording rides and parking")
+            cancelNotice(SERVICE_NOTICE_ID)
+            cancelNotice(DISCONNECTED_NOTICE_ID)
+            notifyActivity(
+                CONNECTED_NOTICE_ID,
+                "Scooter connected",
+                "${deviceName ?: "Your scooter"} is linked · rides and parking are recorded automatically",
+            )
         }
 
         override fun onCharacteristicWrite(
@@ -497,6 +536,14 @@ class VidaBleForegroundService : Service(), LocationListener {
             emitState("idle", error = "Could not reconnect to the scooter")
             log("Reconnect failed · stopping BLE service")
             finishRide()
+            disconnectedNotified = true
+            cancelNotice(CONNECTED_NOTICE_ID)
+            cancelNotice(RIDE_NOTICE_ID)
+            notifyActivity(
+                DISCONNECTED_NOTICE_ID,
+                "Scooter disconnected",
+                "${deviceName ?: "Your scooter"} lost its connection and could not reconnect",
+            )
             stopSelf()
         }
     }
@@ -517,6 +564,7 @@ class VidaBleForegroundService : Service(), LocationListener {
 
     @Suppress("DEPRECATION")
     private fun writeChar(short: String, bytes: ByteArray) {
+        if (short.startsWith("02")) return
         val g = gatt ?: return
         val characteristic = chars[short] ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -532,6 +580,7 @@ class VidaBleForegroundService : Service(), LocationListener {
 
     @Suppress("DEPRECATION")
     private fun read(short: String) {
+        if (short.startsWith("02")) return
         val g = gatt ?: return
         val characteristic = chars[short] ?: return
         g.readCharacteristic(characteristic)
@@ -541,6 +590,7 @@ class VidaBleForegroundService : Service(), LocationListener {
 
     @Suppress("DEPRECATION")
     private fun subscribe(short: String, indicate: Boolean) {
+        if (short.startsWith("02")) return
         val g = gatt ?: return
         val characteristic = chars[short] ?: return
         if (!g.setCharacteristicNotification(characteristic, true)) return
@@ -607,7 +657,8 @@ class VidaBleForegroundService : Service(), LocationListener {
     private fun probeStats() {
         if (!ready) return
         var delay = 0L
-        for (tag in 1..13) {
+        val tags = listOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13)
+        for (tag in tags) {
             val period = if (tag == 1) 200 else 0
             val bytes = byteArrayOf(tag.toByte(), 1, 0, period.toByte())
             mainHandler.postDelayed({ gattOp { writeChar("0401", bytes) } }, delay)
@@ -619,19 +670,28 @@ class VidaBleForegroundService : Service(), LocationListener {
     // ---------------------------------------------------------------- incoming frames
 
     private fun handleRead(short: String, value: ByteArray) {
-        frame("rx", short, ints(value), "read")
+        // Never write the TCU IMEI (bytes 0-14) or VIN (15-31) to the log.
+        val logged = if (short == "0101") {
+            val copy = value.copyOf()
+            for (i in 0 until minOf(copy.size, 32)) copy[i] = 0.toByte()
+            copy
+        } else {
+            value
+        }
+        frame("rx", short, ints(logged), "read")
         when (short) {
             "0101" -> {
                 val field = { start: Int, end: Int ->
                     if (value.size <= start) "" else String(
                         value.copyOfRange(start, minOf(end, value.size)),
                         Charsets.US_ASCII,
-                    ).trim('\u0000', ' ').trim()
+                    ).filter { it in ' '..'~' }.trim()
                 }
                 val info = mutableMapOf<String, Any?>()
                 field(32, 35).takeIf { it.isNotEmpty() }?.let { info["Firmware"] = it }
                 field(36, 39).takeIf { it.isNotEmpty() }?.let { info["Protocol"] = it }
                 field(39, 40).takeIf { it.isNotEmpty() }?.let { info["Hardware"] = it }
+                field(40, 53).takeIf { it.isNotEmpty() }?.let { info["Part number"] = it }
                 emit(mapOf("type" to "info", "info" to info))
             }
             "0105" -> emit(mapOf("type" to "vehicle", "bytes" to ints(value)))
@@ -784,6 +844,12 @@ class VidaBleForegroundService : Service(), LocationListener {
         stationarySince = 0
         lastRideSnapshotAt = 0
         log("Ride recording started")
+        cancelNotice(PARKED_NOTICE_ID)
+        notifyActivity(
+            RIDE_NOTICE_ID,
+            "Ride started",
+            "MyScooty is recording your ride with GPS",
+        )
         emitRide()
     }
 
@@ -812,10 +878,16 @@ class VidaBleForegroundService : Service(), LocationListener {
             "speeds" to rideSpeeds.toList(),
             "mode" to null,
         )
+        cancelNotice(RIDE_NOTICE_ID)
         if (distance >= 250 && durationS >= 60) {
             prependRide(data)
             emit(mapOf("type" to "rideSaved", "ride" to data))
             log("Ride saved · ${(distance / 1000).toInt()} km")
+            notifyActivity(
+                RIDE_SAVED_NOTICE_ID,
+                "Ride saved",
+                "${formatKm(distance)} · ${formatDuration(durationS)} · tap to review it",
+            )
         } else {
             log("Ride not saved · ${distance.toInt()} m · ${durationS}s (needs 250 m and 60 s)")
         }
@@ -860,6 +932,14 @@ class VidaBleForegroundService : Service(), LocationListener {
         )
         prefs.edit().putString(PREFIX + "parked_spot", toJson(spot).toString()).commit()
         emit(mapOf("type" to "parked", "spot" to spot))
+        if (!stopping) {
+            val accuracy = if (lastAccuracy > 0) " · ±${lastAccuracy.roundToInt()} m" else ""
+            notifyActivity(
+                PARKED_NOTICE_ID,
+                "Parked location saved",
+                "Tap to open MyScooty and walk back to your scooter$accuracy",
+            )
+        }
     }
 
     private fun prependRide(ride: Map<String, Any?>) {
@@ -929,7 +1009,7 @@ class VidaBleForegroundService : Service(), LocationListener {
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val channel = NotificationChannel(
+        val linkChannel = NotificationChannel(
             CHANNEL_ID,
             "MyScooty scooter link",
             NotificationManager.IMPORTANCE_LOW,
@@ -937,19 +1017,33 @@ class VidaBleForegroundService : Service(), LocationListener {
             description = "Live scooter link with ride and parking recording"
             setShowBadge(false)
         }
-        getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+        val activityChannel = NotificationChannel(
+            ACTIVITY_CHANNEL_ID,
+            "Scooter activity",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Alerts when the scooter connects, a ride starts or parking is saved"
+            setShowBadge(true)
+        }
+        getSystemService(NotificationManager::class.java)?.createNotificationChannels(
+            listOf(linkChannel, activityChannel),
+        )
     }
 
-    private fun buildNotification(title: String, text: String): android.app.Notification {
+    private fun launchPendingIntent(requestCode: Int): PendingIntent? {
         val launch = packageManager.getLaunchIntentForPackage(packageName)?.apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pending = PendingIntent.getActivity(
+        } ?: return null
+        return PendingIntent.getActivity(
             this,
-            0,
+            requestCode,
             launch,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+    }
+
+    private fun buildNotification(title: String, text: String): android.app.Notification {
+        val pending = launchPendingIntent(0)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(text)
@@ -959,6 +1053,44 @@ class VidaBleForegroundService : Service(), LocationListener {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
+    }
+
+    private fun buildActivityNotification(
+        id: Int,
+        title: String,
+        text: String,
+    ): android.app.Notification {
+        val pending = launchPendingIntent(id)
+        return NotificationCompat.Builder(this, ACTIVITY_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentIntent(pending)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .build()
+    }
+
+    private fun notifyActivity(id: Int, title: String, text: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !has(this, Manifest.permission.POST_NOTIFICATIONS)
+        ) return
+        try {
+            getSystemService(NotificationManager::class.java)?.notify(
+                id,
+                buildActivityNotification(id, title, text),
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cancelNotice(id: Int) {
+        try {
+            getSystemService(NotificationManager::class.java)?.cancel(id)
+        } catch (_: Exception) {
+        }
     }
 
     private fun startForegroundWithNotification(title: String, text: String) {
@@ -1002,6 +1134,9 @@ private fun shortLabel(short: String) = when (short) {
     "0104" -> "tcuHeartbeat"
     "0105" -> "vehicleState"
     "0106" -> "esyncState"
+    "0201" -> "commandWrite"
+    "0202" -> "commandNotify"
+    "0203" -> "commandIndicate"
     "0301" -> "phoneStatus"
     "0302" -> "caller"
     "0303" -> "nav"
@@ -1025,6 +1160,18 @@ private fun haversine(a: Location, b: Location): Double {
     val h = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
         Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2)
     return 2 * radius * Math.asin(Math.sqrt(h))
+}
+
+private fun formatKm(meters: Double): String {
+    if (meters < 1000) return "${meters.roundToInt()} m"
+    val tenths = (meters / 100.0).roundToInt()
+    return if (tenths % 10 == 0) "${tenths / 10} km" else "${tenths / 10}.${tenths % 10} km"
+}
+
+private fun formatDuration(seconds: Int): String {
+    val minutes = seconds / 60
+    val remainder = seconds % 60
+    return if (minutes > 0) "${minutes}m ${remainder}s" else "${remainder}s"
 }
 
 private fun toJson(value: Any?): Any? = when (value) {

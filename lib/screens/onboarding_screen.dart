@@ -50,82 +50,83 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  const BrandMark(size: 40),
-                  const SizedBox(width: 10),
-                  Text(
-                    'MyScooty',
-                    style: context.text.titleLarge!.copyWith(
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.2,
+    return ColoredBox(
+      color: context.surfaces.canvas,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    const BrandMark(size: 40),
+                    const SizedBox(width: 10),
+                    Text(
+                      'MyScooty',
+                      style: context.text.titleLarge!.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.2,
+                      ),
                     ),
-                  ),
-                  const Spacer(),
-                  TextButton(onPressed: _finish, child: const Text('Skip')),
-                ],
-              ),
-              Expanded(
-                child: PageView.builder(
-                  controller: _controller,
-                  itemCount: _pages.length,
-                  onPageChanged: (index) => setState(() => _page = index),
-                  itemBuilder: (context, index) => _pages[index],
+                    const Spacer(),
+                    TextButton(onPressed: _finish, child: const Text('Skip')),
+                  ],
                 ),
-              ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: List.generate(_pages.length, (index) {
-                  final selected = index == _page;
-                  return AnimatedContainer(
-                    duration: const Duration(milliseconds: 250),
-                    margin: const EdgeInsets.symmetric(horizontal: 3),
-                    width: selected ? 22 : 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? context.colors.primary
-                          : context.colors.outlineVariant,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  );
-                }),
-              ),
-              const SizedBox(height: 20),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
+                Expanded(
+                  child: PageView.builder(
+                    controller: _controller,
+                    itemCount: _pages.length,
+                    onPageChanged: (index) => setState(() => _page = index),
+                    itemBuilder: (context, index) => _pages[index],
+                  ),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: List.generate(_pages.length, (index) {
+                    final selected = index == _page;
+                    return AnimatedContainer(
+                      duration: const Duration(milliseconds: 250),
+                      margin: const EdgeInsets.symmetric(horizontal: 3),
+                      width: selected ? 26 : 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? context.surfaces.accent
+                            : context.colors.outlineVariant,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    );
+                  }),
+                ),
+                const SizedBox(height: 20),
+                PrimaryButton(
                   onPressed: () => _controller.nextPage(
                     duration: const Duration(milliseconds: 320),
                     curve: Curves.easeOutCubic,
                   ),
-                  child: Text(
-                    _page == _pages.length - 1 ? 'Start riding' : 'Next',
+                  label: _page == _pages.length - 1 ? 'Start riding' : 'Next',
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton(
+                    onPressed: _pair,
+                    child: const Text('Pair my scooter'),
                   ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(
-                  onPressed: _pair,
-                  child: const Text('Pair my scooter'),
+                const SizedBox(height: 4),
+                Text(
+                  'Not affiliated with Hero MotoCorp or Vida',
+                  style: context.text.labelSmall!.copyWith(
+                    color: context.colors.onSurfaceVariant.withValues(
+                      alpha: 0.7,
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Not affiliated with Hero MotoCorp or Vida',
-                style: context.text.labelSmall!.copyWith(
-                  color: context.colors.onSurfaceVariant.withValues(alpha: 0.6),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -175,20 +176,20 @@ class _Page extends StatelessWidget {
                 height: artHeight,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(32),
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      Color.alphaBlend(
-                        context.colors.primary.withValues(alpha: 0.14),
-                        context.semantic.panel,
-                      ),
-                      context.semantic.panel,
-                    ],
+                  color: Color.alphaBlend(
+                    context.surfaces.accent.withValues(alpha: 0.14),
+                    context.semantic.panel,
                   ),
                   border: Border.all(
-                    color: context.colors.primary.withValues(alpha: 0.18),
+                    color: context.surfaces.accent.withValues(alpha: 0.22),
                   ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: context.surfaces.glow.withValues(alpha: 0.18),
+                      blurRadius: 28,
+                      offset: const Offset(0, 12),
+                    ),
+                  ],
                 ),
                 child: _Art(accent: accent, icon: icon),
               ),
@@ -226,7 +227,7 @@ class _Art extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ink = context.semantic.panelInk;
-    final brand = context.semantic.brandStart;
+    final brand = context.surfaces.accent;
     return ClipRRect(
       borderRadius: BorderRadius.circular(32),
       child: Stack(
@@ -242,14 +243,24 @@ class _Art extends StatelessWidget {
           ),
           Center(
             child: Container(
-              width: 112,
-              height: 112,
+              width: 116,
+              height: 116,
               decoration: BoxDecoration(
-                color: brand.withValues(alpha: 0.12),
+                color: context.surfaces.accent,
                 shape: BoxShape.circle,
-                border: Border.all(color: brand.withValues(alpha: 0.35)),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.35),
+                  width: 2,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: context.surfaces.glow.withValues(alpha: 0.65),
+                    blurRadius: 30,
+                    spreadRadius: 2,
+                  ),
+                ],
               ),
-              child: Icon(icon, size: 54, color: brand),
+              child: Icon(icon, size: 54, color: context.surfaces.onAccent),
             ),
           ),
           Positioned(

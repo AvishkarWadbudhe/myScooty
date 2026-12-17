@@ -18,7 +18,9 @@ affiliated with, endorsed by or connected to Hero MotoCorp or Vida**.
   app asks for location on open, records when it detects movement, and stores
   distance, duration, average/peak speed and a route trace locally.
 - **Parked spot**: when a ride stops, the last GPS fix becomes the parked location
-  shown on Home.
+  shown on Home as an OpenStreetMap preview, with one-tap walking directions.
+- **Activity notifications**: connection, background BLE service, ride start,
+  ride saved, parked location and disconnection alerts.
 - **Backup and restore**: More → Data & about exports ride, charging, parking and
   settings history as a JSON file and imports it again. Bluetooth PINs are never
   included in a backup.
@@ -30,13 +32,21 @@ affiliated with, endorsed by or connected to Hero MotoCorp or Vida**.
 
 ## Interface
 
-MyScooty uses its own warm tangerine-and-paper design language rather than a
-stock Material look:
+MyScooty uses its own electric-EV design language rather than a stock Material
+look:
 
-- A light-first theme with a matched deep theme for night riding.
-- A bold range-first hero card with a battery silhouette and brand gradient.
-- A floating capsule navigation bar.
-- Editorial section labels, soft cards and compact metric tiles.
+- A light-first porcelain-and-electric theme with a matched deep navy theme for
+  night riding, both using flat, static surface colours.
+- A bold range-first hero card with separate front and rear battery dials on a
+  flat accent surface.
+- A floating navigation capsule with a solid accent selected pill.
+- Flat-coloured cards, metric tiles, grouped lists, segmented controls and
+  connection chips that adapt to light and dark mode.
+- Five accent palettes (Mint — the default light green, Ember, Ocean, Violet
+  and Aurora), each with coordinated light and dark surface colours and one
+  static accent colour.
+- Light, dark or system brightness and accent colour can be changed any time
+  under More → Appearance.
 - A custom MyScooty mark on every primary screen and in the launcher icon.
 
 ## Requirements

@@ -412,6 +412,16 @@ class _CommunicationLogScreenState extends State<CommunicationLogScreen> {
                   ],
                 ),
               ),
+          if (stats.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              'BMS tag 1 decode: ${state.telemetry.confidence.label} '
+              '(VIDA VX2 reference mapping)',
+              style: context.text.labelSmall!.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
+            ),
+          ],
           if (cue != null) ...[
             const SizedBox(height: 10),
             Text(

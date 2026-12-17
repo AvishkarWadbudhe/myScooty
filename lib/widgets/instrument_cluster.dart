@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../logic/ride_math.dart';
@@ -5,8 +7,8 @@ import '../models/models.dart';
 import '../theme/app_theme.dart';
 import 'common.dart';
 
-/// The Home hero: a warm brand card that puts range first, then the live
-/// battery cell and the numbers that matter at a glance.
+/// The Home hero: an EV cockpit card that puts range first, then the live
+/// battery dial and the numbers that matter at a glance.
 class InstrumentCluster extends StatelessWidget {
   const InstrumentCluster({
     super.key,
@@ -27,7 +29,8 @@ class InstrumentCluster extends StatelessWidget {
     final ride = state.ride;
     final drive = state.driveState;
     final charging = drive == DriveState.charging;
-    final ink = context.semantic.brandInk;
+    final surfaces = context.surfaces;
+    final ink = surfaces.onAccent;
 
     final (label, icon) = switch (drive) {
       DriveState.charging => ('CHARGING', Icons.bolt),
@@ -39,16 +42,22 @@ class InstrumentCluster extends StatelessWidget {
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        gradient: context.semantic.brandGradient,
-        borderRadius: BorderRadius.circular(28),
+        color: surfaces.accent,
+        borderRadius: BorderRadius.circular(32),
         border: Border.all(
-          color: Colors.white.withValues(alpha: 0.12),
+          color: Colors.white.withValues(alpha: 0.30),
+          width: 1.2,
         ),
         boxShadow: [
           BoxShadow(
-            color: context.semantic.brandStart.withValues(alpha: 0.22),
-            blurRadius: 28,
-            offset: const Offset(0, 12),
+            color: surfaces.glow.withValues(alpha: 0.55),
+            blurRadius: 38,
+            offset: const Offset(0, 18),
+          ),
+          BoxShadow(
+            color: ink.withValues(alpha: 0.18),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
           ),
         ],
       ),
@@ -56,78 +65,20 @@ class InstrumentCluster extends StatelessWidget {
         children: [
           Positioned.fill(
             child: IgnorePointer(
-              child: CustomPaint(
-                painter: _RoutePainter(color: ink.withValues(alpha: 0.10)),
-              ),
+              child: CustomPaint(painter: _CockpitPainter(ink: ink)),
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      height: 30,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      decoration: BoxDecoration(
-                        color: ink.withValues(alpha: 0.10),
-                        borderRadius: BorderRadius.circular(100),
-                        border: Border.all(color: ink.withValues(alpha: 0.06)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(icon, size: 14, color: ink),
-                          const SizedBox(width: 5),
-                          Text(
-                            label,
-                            style: context.text.labelSmall!.copyWith(
-                              color: ink,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.6,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Spacer(),
-                    Container(
-                      height: 30,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      decoration: BoxDecoration(
-                        color: ink.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(100),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.tune,
-                            size: 13,
-                            color: ink.withValues(alpha: 0.72),
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            '${state.rideMode.label} ${state.rideMode.topSpeedKmh}',
-                            style: context.text.labelSmall!.copyWith(
-                              color: ink.withValues(alpha: 0.82),
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Icon(
-                      state.linked
-                          ? Icons.bluetooth_connected
-                          : Icons.bluetooth_disabled,
-                      size: 16,
-                      color: ink.withValues(alpha: 0.45),
-                    ),
-                  ],
+                _Header(
+                  label: label,
+                  icon: icon,
+                  mode: state.rideMode,
+                  linked: state.linkLive,
+                  ink: ink,
                 ),
                 Expanded(
                   child: AnimatedSwitcher(
@@ -152,6 +103,7 @@ class InstrumentCluster extends StatelessWidget {
                           ),
                   ),
                 ),
+                const SizedBox(height: 8),
                 _BottomStats(
                   speed: state.speedKmh,
                   battery: battery.socOrPackAverage,
@@ -166,6 +118,128 @@ class InstrumentCluster extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _Header extends StatelessWidget {
+  const _Header({
+    required this.label,
+    required this.icon,
+    required this.mode,
+    required this.linked,
+    required this.ink,
+  });
+
+  final String label;
+  final IconData icon;
+  final RideMode mode;
+  final bool linked;
+  final Color ink;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Container(
+          height: 32,
+          padding: const EdgeInsets.symmetric(horizontal: 11),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.26),
+            borderRadius: BorderRadius.circular(100),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.42)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: ink,
+                  boxShadow: [
+                    BoxShadow(
+                      color: ink.withValues(alpha: 0.45),
+                      blurRadius: 6,
+                      spreadRadius: 1.5,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(icon, size: 13, color: ink),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: context.text.labelSmall!.copyWith(
+                  color: ink,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.7,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Container(
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 11),
+                decoration: BoxDecoration(
+                  color: ink.withValues(alpha: 0.09),
+                  borderRadius: BorderRadius.circular(100),
+                  border: Border.all(color: ink.withValues(alpha: 0.06)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.tune,
+                      size: 13,
+                      color: ink.withValues(alpha: 0.72),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      '${mode.label} · ${mode.topSpeedKmh} km/h',
+                      style: context.text.labelSmall!.copyWith(
+                        color: ink.withValues(alpha: 0.84),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: linked
+                ? Colors.white.withValues(alpha: 0.30)
+                : ink.withValues(alpha: 0.08),
+            border: Border.all(
+              color: linked
+                  ? Colors.white.withValues(alpha: 0.5)
+                  : ink.withValues(alpha: 0.08),
+            ),
+          ),
+          child: Icon(
+            linked ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
+            size: 15,
+            color: ink.withValues(alpha: linked ? 0.9 : 0.45),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -208,13 +282,24 @@ class _RangeHero extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Text(
-                  'RANGE',
-                  style: context.text.labelSmall!.copyWith(
-                    color: ink.withValues(alpha: 0.55),
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.6,
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.bolt_rounded,
+                      size: 14,
+                      color: ink.withValues(alpha: 0.7),
+                    ),
+                    const SizedBox(width: 2),
+                    Text(
+                      'RANGE',
+                      style: context.text.labelSmall!.copyWith(
+                        color: ink.withValues(alpha: 0.62),
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.6,
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 2),
                 ValueUnit(
@@ -222,13 +307,14 @@ class _RangeHero extends StatelessWidget {
                   unit: 'km',
                   valueStyle: context.text.displayLarge!.copyWith(
                     color: ink,
-                    fontSize: 64,
+                    fontSize: 68,
                     height: 1,
                     fontWeight: FontWeight.w800,
+                    letterSpacing: -2,
                   ),
                   unitStyle: context.text.titleLarge!.copyWith(
-                    color: ink.withValues(alpha: 0.65),
-                    fontWeight: FontWeight.w600,
+                    color: ink.withValues(alpha: 0.68),
+                    fontWeight: FontWeight.w700,
                   ),
                   spacing: 6,
                 ),
@@ -238,14 +324,15 @@ class _RangeHero extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: context.text.bodySmall!.copyWith(
-                    color: ink.withValues(alpha: 0.62),
+                    color: ink.withValues(alpha: 0.66),
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
                 if (soc != null && range != null) ...[
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   Wrap(
                     spacing: 6,
-                    runSpacing: 5,
+                    runSpacing: 6,
                     children: [
                       for (final candidate in RideMode.values)
                         _ModeRangePill(
@@ -261,10 +348,15 @@ class _RangeHero extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(width: 14),
+        const SizedBox(width: 10),
         Pressable(
           onTap: onBatteryTap,
-          child: _BatteryCell(soc: soc, target: target, ink: ink),
+          child: _PackDials(
+            front: battery.front.soc,
+            rear: battery.rear.soc,
+            target: target,
+            ink: ink,
+          ),
         ),
       ],
     );
@@ -287,15 +379,22 @@ class _ModeRangePill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       decoration: BoxDecoration(
-        color: ink.withValues(alpha: active ? 0.18 : 0.07),
+        color: active
+            ? ink.withValues(alpha: 0.90)
+            : Colors.white.withValues(alpha: 0.18),
         borderRadius: BorderRadius.circular(100),
+        border: Border.all(
+          color: active
+              ? ink.withValues(alpha: 0.25)
+              : Colors.white.withValues(alpha: 0.30),
+        ),
       ),
       child: Text(
         '${mode.label} ${km.toStringAsFixed(0)}',
         style: context.text.labelSmall!.copyWith(
-          color: ink.withValues(alpha: active ? 0.95 : 0.62),
+          color: active ? Colors.white : ink.withValues(alpha: 0.78),
           fontWeight: active ? FontWeight.w800 : FontWeight.w600,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
@@ -332,13 +431,24 @@ class _ChargeHero extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Text(
-                'CHARGE',
-                style: context.text.labelSmall!.copyWith(
-                  color: ink.withValues(alpha: 0.55),
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.6,
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.battery_charging_full_rounded,
+                    size: 14,
+                    color: ink.withValues(alpha: 0.7),
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    'CHARGE',
+                    style: context.text.labelSmall!.copyWith(
+                      color: ink.withValues(alpha: 0.62),
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.6,
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 2),
               ValueUnit(
@@ -346,13 +456,14 @@ class _ChargeHero extends StatelessWidget {
                 unit: '%',
                 valueStyle: context.text.displayLarge!.copyWith(
                   color: ink,
-                  fontSize: 64,
+                  fontSize: 68,
                   height: 1,
                   fontWeight: FontWeight.w800,
+                  letterSpacing: -2,
                 ),
                 unitStyle: context.text.titleLarge!.copyWith(
-                  color: ink.withValues(alpha: 0.65),
-                  fontWeight: FontWeight.w600,
+                  color: ink.withValues(alpha: 0.68),
+                  fontWeight: FontWeight.w700,
                 ),
                 spacing: 5,
               ),
@@ -362,19 +473,23 @@ class _ChargeHero extends StatelessWidget {
                     ? '+${rate.toStringAsFixed(0)}% per hour'
                     : 'Target $target%',
                 style: context.text.bodySmall!.copyWith(
-                  color: ink.withValues(alpha: 0.62),
+                  color: ink.withValues(alpha: 0.66),
+                  fontWeight: FontWeight.w500,
                 ),
               ),
               if (minutes != null) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
                     vertical: 5,
                   ),
                   decoration: BoxDecoration(
-                    color: ink.withValues(alpha: 0.10),
+                    color: Colors.white.withValues(alpha: 0.22),
                     borderRadius: BorderRadius.circular(100),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.34),
+                    ),
                   ),
                   child: Text(
                     minutes <= 0
@@ -382,7 +497,7 @@ class _ChargeHero extends StatelessWidget {
                         : '${Fmt.duration(minutes * 60)} TO FULL',
                     style: context.text.labelSmall!.copyWith(
                       color: ink,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w800,
                       letterSpacing: 0.4,
                     ),
                   ),
@@ -391,120 +506,217 @@ class _ChargeHero extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(width: 14),
-        _BatteryCell(soc: soc, target: target, ink: ink),
+        const SizedBox(width: 10),
+        _PackDials(
+          front: battery.front.soc,
+          rear: battery.rear.soc,
+          target: target,
+          ink: ink,
+        ),
       ],
     );
   }
 }
 
-/// A friendly battery silhouette with a charge target notch.
-class _BatteryCell extends StatelessWidget {
-  const _BatteryCell({
+/// Two separate dials so the front and rear packs can be read at a glance.
+class _PackDials extends StatelessWidget {
+  const _PackDials({
+    required this.front,
+    required this.rear,
+    required this.target,
+    required this.ink,
+  });
+
+  final double? front;
+  final double? rear;
+  final int target;
+  final Color ink;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 136,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          _PackDial(label: 'FRONT', soc: front, target: target, ink: ink),
+          _PackDial(label: 'REAR', soc: rear, target: target, ink: ink),
+        ],
+      ),
+    );
+  }
+}
+
+class _PackDial extends StatelessWidget {
+  const _PackDial({
+    required this.label,
     required this.soc,
     required this.target,
     required this.ink,
   });
 
+  final String label;
   final double? soc;
   final int target;
   final Color ink;
 
   @override
   Widget build(BuildContext context) {
-    final value = (soc ?? 0).clamp(0.0, 100.0);
+    final value = ((soc ?? 0) / 100).clamp(0.0, 1.0);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         SizedBox(
-          width: 80,
-          height: 112,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              Container(
-                width: 62,
-                height: 104,
-                margin: const EdgeInsets.only(top: 8),
-                padding: const EdgeInsets.all(5),
-                decoration: BoxDecoration(
-                  border: Border.all(
-                    color: ink.withValues(alpha: 0.42),
-                    width: 2.5,
-                  ),
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Stack(
-                    children: [
-                      Align(
-                        alignment: Alignment.bottomCenter,
-                        child: AnimatedFractionallySizedBox(
-                          duration: const Duration(milliseconds: 500),
-                          curve: Curves.easeOutCubic,
-                          widthFactor: 1,
-                          heightFactor: value / 100,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: ink.withValues(alpha: 0.82),
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                          ),
-                        ),
+          width: 64,
+          height: 64,
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: value),
+            duration: const Duration(milliseconds: 650),
+            curve: Curves.easeOutCubic,
+            builder: (context, animated, _) {
+              return Stack(
+                alignment: Alignment.center,
+                children: [
+                  Positioned.fill(
+                    child: CustomPaint(
+                      painter: _DialPainter(
+                        value: animated,
+                        target: (target / 100).clamp(0.0, 1.0),
+                        ink: ink,
                       ),
-                      Align(
-                        alignment: Alignment(0, (1 - (target / 100)) * 2 - 1),
-                        child: Container(
-                          height: 2,
-                          margin: const EdgeInsets.symmetric(horizontal: 2),
-                          color:
-                              (value >= target ? const Color(0xFFFFF3EA) : ink)
-                                  .withValues(alpha: 0.55),
-                        ),
-                      ),
-                      Center(
-                        child: Text(
-                          soc == null ? '—' : '${value.round()}%',
-                          style: context.text.titleMedium!.copyWith(
-                            color: value > 55 ? const Color(0xFFFFF3EA) : ink,
-                            fontWeight: FontWeight.w800,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              Positioned(
-                top: 0,
-                child: Container(
-                  width: 24,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: ink.withValues(alpha: 0.42),
-                    borderRadius: const BorderRadius.vertical(
-                      top: Radius.circular(5),
                     ),
                   ),
-                ),
-              ),
-            ],
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Text(
+                        soc == null ? '—' : (animated * 100).round().toString(),
+                        style: context.text.titleMedium!.copyWith(
+                          color: ink,
+                          fontSize: 18,
+                          height: 1,
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                      if (soc != null) ...[
+                        const SizedBox(width: 1),
+                        Text(
+                          '%',
+                          style: context.text.labelSmall!.copyWith(
+                            color: ink.withValues(alpha: 0.62),
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              );
+            },
           ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: 4),
         Text(
-          'PACK',
+          label,
           style: context.text.labelSmall!.copyWith(
-            color: ink.withValues(alpha: 0.5),
+            color: ink.withValues(alpha: 0.62),
+            fontSize: 9,
             fontWeight: FontWeight.w800,
-            letterSpacing: 1.2,
+            letterSpacing: 1.1,
           ),
         ),
       ],
     );
   }
+}
+
+class _DialPainter extends CustomPainter {
+  const _DialPainter({
+    required this.value,
+    required this.target,
+    required this.ink,
+  });
+
+  final double value;
+  final double target;
+  final Color ink;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final stroke = (size.shortestSide * 0.072).clamp(4.0, 10.0);
+    final radius = size.shortestSide / 2 - stroke * 0.90;
+    final discRadius = radius - stroke * 0.95;
+    const start = math.pi * 0.75;
+    const sweep = math.pi * 1.5;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+
+    // Inner glass disc.
+    canvas.drawCircle(
+      center,
+      discRadius,
+      Paint()..color = Colors.white.withValues(alpha: 0.20),
+    );
+    canvas.drawCircle(
+      center,
+      discRadius,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1
+        ..color = Colors.white.withValues(alpha: 0.34),
+    );
+
+    // Track.
+    canvas.drawArc(
+      rect,
+      start,
+      sweep,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..strokeCap = StrokeCap.round
+        ..color = ink.withValues(alpha: 0.14),
+    );
+
+    // Progress arc.
+    if (value > 0) {
+      final progress = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..strokeCap = StrokeCap.round
+        ..color = ink;
+      canvas.drawArc(rect, start, sweep * value, false, progress);
+    }
+
+    // Charge target notch.
+    final angle = start + sweep * target;
+    final inner = Offset(
+      center.dx + (radius - stroke * 0.55) * math.cos(angle),
+      center.dy + (radius - stroke * 0.55) * math.sin(angle),
+    );
+    final outer = Offset(
+      center.dx + (radius + stroke * 0.80) * math.cos(angle),
+      center.dy + (radius + stroke * 0.80) * math.sin(angle),
+    );
+    canvas.drawLine(
+      inner,
+      outer,
+      Paint()
+        ..color = ink.withValues(alpha: 0.68)
+        ..strokeWidth = (stroke * 0.30).clamp(1.4, 2.6)
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_DialPainter old) =>
+      old.value != value || old.target != target || old.ink != ink;
 }
 
 class _BottomStats extends StatelessWidget {
@@ -528,64 +740,57 @@ class _BottomStats extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      decoration: BoxDecoration(
-        color: ink.withValues(alpha: 0.09),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: _Stat(
-              icon: Icons.speed,
-              label: 'Speed',
-              value: speed.round().toString(),
-              unit: 'km/h',
-              ink: ink,
-            ),
+    return Row(
+      children: [
+        Expanded(
+          child: _StatTile(
+            icon: Icons.speed,
+            label: 'Speed',
+            value: speed.round().toString(),
+            unit: 'km/h',
+            ink: ink,
           ),
-          _Divider(ink: ink),
-          Expanded(
-            child: _Stat(
-              icon: Icons.battery_5_bar,
-              label: 'Battery',
-              value: battery == null ? Fmt.none : Fmt.decimal(battery!, 0),
-              unit: '%',
-              ink: ink,
-              onTap: onBatteryTap,
-            ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: _StatTile(
+            icon: Icons.battery_5_bar,
+            label: 'Battery',
+            value: battery == null ? Fmt.none : Fmt.decimal(battery!, 0),
+            unit: '%',
+            ink: ink,
+            onTap: onBatteryTap,
           ),
-          _Divider(ink: ink),
-          Expanded(
-            child: _Stat(
-              icon: Icons.favorite,
-              label: 'Health',
-              value: health == null ? Fmt.none : Fmt.decimal(health!, 0),
-              unit: '%',
-              ink: ink,
-              onTap: onBatteryTap,
-            ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: _StatTile(
+            icon: Icons.favorite,
+            label: 'Health',
+            value: health == null ? Fmt.none : Fmt.decimal(health!, 0),
+            unit: '%',
+            ink: ink,
+            onTap: onBatteryTap,
           ),
-          _Divider(ink: ink),
-          Expanded(
-            child: _Stat(
-              icon: Icons.straighten,
-              label: 'Odometer',
-              value: odometer == null ? Fmt.none : Fmt.decimal(odometer!, 0),
-              unit: 'km',
-              ink: ink,
-              onTap: onOdometerTap,
-            ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: _StatTile(
+            icon: Icons.straighten,
+            label: 'Odometer',
+            value: odometer == null ? Fmt.none : Fmt.decimal(odometer!, 0),
+            unit: 'km',
+            ink: ink,
+            onTap: onOdometerTap,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
 
-class _Stat extends StatelessWidget {
-  const _Stat({
+class _StatTile extends StatelessWidget {
+  const _StatTile({
     required this.icon,
     required this.label,
     required this.value,
@@ -603,15 +808,28 @@ class _Stat extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final content = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
+    final content = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 12, color: ink.withValues(alpha: 0.45)),
+              Container(
+                width: 17,
+                height: 17,
+                decoration: BoxDecoration(
+                  color: ink.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Icon(icon, size: 11, color: ink.withValues(alpha: 0.78)),
+              ),
               const SizedBox(width: 3),
               Flexible(
                 child: Text(
@@ -619,14 +837,15 @@ class _Stat extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: context.text.labelSmall!.copyWith(
-                    color: ink.withValues(alpha: 0.5),
-                    fontSize: 10,
+                    color: ink.withValues(alpha: 0.64),
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 5),
           FittedBox(
             fit: BoxFit.scaleDown,
             child: Row(
@@ -638,18 +857,20 @@ class _Stat extends StatelessWidget {
                   value,
                   maxLines: 1,
                   style: context.text.titleLarge!.copyWith(
-                    fontSize: 20,
+                    fontSize: 19,
                     fontWeight: FontWeight.w800,
                     color: ink,
                     height: 1,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
                 const SizedBox(width: 2),
                 Text(
                   unit,
                   style: context.text.labelSmall!.copyWith(
-                    color: ink.withValues(alpha: 0.55),
-                    fontSize: 10,
+                    color: ink.withValues(alpha: 0.62),
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
@@ -663,57 +884,68 @@ class _Stat extends StatelessWidget {
   }
 }
 
-class _Divider extends StatelessWidget {
-  const _Divider({required this.ink});
+/// Faint tech grid, concentric halo rings and a route thread behind the hero.
+class _CockpitPainter extends CustomPainter {
+  const _CockpitPainter({required this.ink});
   final Color ink;
 
   @override
-  Widget build(BuildContext context) {
-    return Container(width: 1, height: 32, color: ink.withValues(alpha: 0.12));
-  }
-}
-
-/// A loose route line drawn across the hero at very low contrast.
-class _RoutePainter extends CustomPainter {
-  const _RoutePainter({required this.color});
-  final Color color;
-
-  @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
+    final grid = Paint()
+      ..color = ink.withValues(alpha: 0.045)
+      ..strokeWidth = 1;
+    for (var i = 1; i < 7; i++) {
+      final x = size.width * i / 7;
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), grid);
+    }
+    for (var i = 1; i < 9; i++) {
+      final y = size.height * i / 9;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
+    }
+
+    final halo = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4
+      ..color = ink.withValues(alpha: 0.055);
+    final haloCenter = Offset(size.width * 0.84, size.height * 0.42);
+    for (final radius in [78.0, 112.0, 152.0, 196.0]) {
+      canvas.drawCircle(haloCenter, radius, halo);
+    }
+
+    final route = Paint()
+      ..color = ink.withValues(alpha: 0.08)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2
       ..strokeCap = StrokeCap.round;
     final path = Path()
-      ..moveTo(-20, size.height * 0.78)
+      ..moveTo(-20, size.height * 0.80)
       ..cubicTo(
-        size.width * 0.22,
-        size.height * 0.62,
-        size.width * 0.30,
+        size.width * 0.20,
+        size.height * 0.66,
+        size.width * 0.32,
         size.height * 0.94,
-        size.width * 0.52,
-        size.height * 0.76,
+        size.width * 0.54,
+        size.height * 0.78,
       )
       ..cubicTo(
-        size.width * 0.72,
-        size.height * 0.58,
+        size.width * 0.74,
+        size.height * 0.62,
         size.width * 0.82,
-        size.height * 0.82,
+        size.height * 0.84,
         size.width + 20,
-        size.height * 0.58,
+        size.height * 0.60,
       );
-    canvas.drawPath(path, paint);
+    canvas.drawPath(path, route);
 
-    final dot = Paint()..color = color.withValues(alpha: 0.14);
-    canvas.drawCircle(Offset(size.width * 0.52, size.height * 0.76), 4, dot);
+    final dot = Paint()..color = ink.withValues(alpha: 0.10);
+    canvas.drawCircle(Offset(size.width * 0.54, size.height * 0.78), 4, dot);
     canvas.drawCircle(
-      Offset(size.width * 0.52, size.height * 0.76),
+      Offset(size.width * 0.54, size.height * 0.78),
       10,
-      Paint()..color = color.withValues(alpha: 0.05),
+      Paint()..color = ink.withValues(alpha: 0.04),
     );
   }
 
   @override
-  bool shouldRepaint(_RoutePainter old) => old.color != color;
+  bool shouldRepaint(_CockpitPainter old) => old.ink != ink;
 }

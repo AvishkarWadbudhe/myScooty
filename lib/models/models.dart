@@ -123,6 +123,7 @@ class BatterySnapshot {
     this.rear = const PackSnapshot(),
     this.fresh = false,
     this.charging = false,
+    this.chargeTimeRaw,
   });
 
   final PackSnapshot total;
@@ -132,6 +133,10 @@ class BatterySnapshot {
   /// A recent total charge reading while the link is up.
   final bool fresh;
   final bool charging;
+
+  /// Raw 12-bit charge-time field from BMS bytes 7–8 (units not yet
+  /// validated on the VX2 Go 3.4). Kept as reported; never fabricate a time.
+  final int? chargeTimeRaw;
 
   bool get hasData =>
       total.updatedAt > 0 || front.updatedAt > 0 || rear.updatedAt > 0;
@@ -175,6 +180,7 @@ class BatterySnapshot {
     PackSnapshot? rear,
     bool? fresh,
     bool? charging,
+    int? chargeTimeRaw,
   }) {
     return BatterySnapshot(
       total: total ?? this.total,
@@ -182,6 +188,7 @@ class BatterySnapshot {
       rear: rear ?? this.rear,
       fresh: fresh ?? this.fresh,
       charging: charging ?? this.charging,
+      chargeTimeRaw: chargeTimeRaw ?? this.chargeTimeRaw,
     );
   }
 }
@@ -255,6 +262,8 @@ class VehicleStatus {
     this.speedLimitKmh,
     this.odometerKm,
     this.rideModeCode,
+    this.regenerationLevel,
+    this.accelerationLevel,
   });
 
   final bool? ignitionOn;
@@ -266,6 +275,10 @@ class VehicleStatus {
   /// Raw rides-mode nibble from 0x0105 byte 2 (names are not in the protocol).
   final int? rideModeCode;
 
+  /// Raw regeneration / acceleration nibbles from 0x0105 byte 3.
+  final int? regenerationLevel;
+  final int? accelerationLevel;
+
   VehicleStatus copyWith({
     bool? ignitionOn,
     bool? handleLocked,
@@ -273,6 +286,8 @@ class VehicleStatus {
     int? speedLimitKmh,
     double? odometerKm,
     int? rideModeCode,
+    int? regenerationLevel,
+    int? accelerationLevel,
   }) {
     return VehicleStatus(
       ignitionOn: ignitionOn ?? this.ignitionOn,
@@ -281,7 +296,82 @@ class VehicleStatus {
       speedLimitKmh: speedLimitKmh ?? this.speedLimitKmh,
       odometerKm: odometerKm ?? this.odometerKm,
       rideModeCode: rideModeCode ?? this.rideModeCode,
+      regenerationLevel: regenerationLevel ?? this.regenerationLevel,
+      accelerationLevel: accelerationLevel ?? this.accelerationLevel,
     );
+  }
+}
+
+/// Where a telemetry value came from. Locally calculated values (range, GPS
+/// speed and recorded odometer) must stay distinguishable from ECU reported
+/// readings.
+enum VidaTelemetrySource {
+  ecuReported('ECU reported'),
+  locallyCalculated('Locally calculated');
+
+  const VidaTelemetrySource(this.label);
+  final String label;
+}
+
+/// Confidence level from the VIDA VX2 Go 3.4 communication specification.
+enum VidaConfidence {
+  observed('OBSERVED'),
+  reference('REFERENCE'),
+  validated('VALIDATED'),
+  unconfirmed('UNCONFIRMED');
+
+  const VidaConfidence(this.label);
+  final String label;
+}
+
+/// Single protocol-level telemetry snapshot. Unknown values stay null rather
+/// than being fabricated as zero; callers use [isStale] instead of treating
+/// old readings as live.
+class VidaTelemetry {
+  const VidaTelemetry({
+    this.connected = false,
+    this.lastUpdated,
+    this.batteryChargePercent,
+    this.batteryHealthPercent,
+    this.batteryTemperatureC,
+    this.batteryVoltageV,
+    this.batteryCurrentA,
+    this.pack1,
+    this.pack2,
+    this.speedKmh,
+    this.odometerKm,
+    this.rideMode,
+    this.estimatedRangeKm,
+    this.charging = false,
+    this.chargeTimeRaw,
+    this.source = VidaTelemetrySource.locallyCalculated,
+    this.confidence = VidaConfidence.unconfirmed,
+  });
+
+  final bool connected;
+  final DateTime? lastUpdated;
+  final double? batteryChargePercent;
+  final double? batteryHealthPercent;
+  final double? batteryTemperatureC;
+
+  /// Not yet validated on VX2 Go 3.4: remains null until captured.
+  final double? batteryVoltageV;
+  final double? batteryCurrentA;
+  final PackSnapshot? pack1;
+  final PackSnapshot? pack2;
+  final double? speedKmh;
+  final double? odometerKm;
+  final RideMode? rideMode;
+  final double? estimatedRangeKm;
+  final bool charging;
+  final int? chargeTimeRaw;
+  final VidaTelemetrySource source;
+  final VidaConfidence confidence;
+
+  bool isStale(DateTime now, {Duration maxAge = const Duration(seconds: 5)}) {
+    final at = lastUpdated;
+    if (at == null) return true;
+    return now.difference(at) > maxAge;
   }
 }
 
@@ -835,6 +925,7 @@ enum AppThemeMode {
 }
 
 enum AccentTheme {
+  mint('Mint'),
   ember('Ember'),
   ocean('Ocean'),
   violet('Violet'),
@@ -842,6 +933,9 @@ enum AccentTheme {
 
   const AccentTheme(this.label);
   final String label;
+
+  /// Accent selected on a fresh install and when a saved value is unreadable.
+  static const AccentTheme defaultAccent = AccentTheme.mint;
 }
 
 enum AppAlert { range, chargeTarget, chargeStopped, parking, messageSender }

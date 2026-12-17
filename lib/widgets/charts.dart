@@ -261,18 +261,7 @@ class _ChartPainter extends CustomPainter {
           ..lineTo(plot.right, plot.bottom)
           ..lineTo(plot.left, plot.bottom)
           ..close();
-        canvas.drawPath(
-          fill,
-          Paint()
-            ..shader = LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                color.withValues(alpha: 0.22),
-                color.withValues(alpha: 0.01),
-              ],
-            ).createShader(plot),
-        );
+        canvas.drawPath(fill, Paint()..color = color.withValues(alpha: 0.14));
       }
       canvas.drawPath(
         path,
@@ -550,15 +539,7 @@ class _SpeedPainter extends CustomPainter {
     fill
       ..lineTo(plot.right, plot.bottom)
       ..close();
-    canvas.drawPath(
-      fill,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [line.withValues(alpha: 0.20), line.withValues(alpha: 0.01)],
-        ).createShader(plot),
-    );
+    canvas.drawPath(fill, Paint()..color = line.withValues(alpha: 0.14));
     canvas.drawPath(
       path,
       Paint()

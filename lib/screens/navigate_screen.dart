@@ -123,21 +123,18 @@ class _DirectionsHero extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            context.colors.primaryContainer,
-            Color.alphaBlend(
-              context.colors.primary.withValues(alpha: 0.08),
-              context.colors.surfaceContainer,
-            ),
-          ],
-        ),
+        color: context.surfaces.accentSoft,
         borderRadius: BorderRadius.circular(AppShapes.card),
         border: Border.all(
-          color: context.colors.primary.withValues(alpha: 0.35),
+          color: context.colors.primary.withValues(alpha: 0.30),
         ),
+        boxShadow: [
+          BoxShadow(
+            color: context.surfaces.glow.withValues(alpha: 0.20),
+            blurRadius: 26,
+            offset: const Offset(0, 10),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -148,13 +145,20 @@ class _DirectionsHero extends StatelessWidget {
                 width: 76,
                 height: 76,
                 decoration: BoxDecoration(
-                  color: context.colors.primary,
-                  borderRadius: BorderRadius.circular(20),
+                  color: context.surfaces.accent,
+                  borderRadius: BorderRadius.circular(22),
+                  boxShadow: [
+                    BoxShadow(
+                      color: context.surfaces.glow.withValues(alpha: 0.50),
+                      blurRadius: 18,
+                      offset: const Offset(0, 8),
+                    ),
+                  ],
                 ),
                 child: Icon(
                   maneuverIcon(nav.maneuver),
                   size: 44,
-                  color: context.colors.onPrimary,
+                  color: context.surfaces.onAccent,
                 ),
               ),
               const SizedBox(width: 16),
@@ -170,7 +174,7 @@ class _DirectionsHero extends StatelessWidget {
                           distance.split(' ').first,
                           style: emphasized(
                             context.text.displaySmall!.copyWith(
-                              color: context.colors.onPrimaryContainer,
+                              color: context.colors.onSurface,
                             ),
                           ),
                         ),
@@ -178,9 +182,7 @@ class _DirectionsHero extends StatelessWidget {
                         Text(
                           distance.split(' ').last,
                           style: context.text.titleMedium!.copyWith(
-                            color: context.colors.onPrimaryContainer.withValues(
-                              alpha: 0.65,
-                            ),
+                            color: context.colors.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -188,7 +190,7 @@ class _DirectionsHero extends StatelessWidget {
                     Text(
                       maneuverLabel(nav.maneuver),
                       style: context.text.titleLarge!.copyWith(
-                        color: context.colors.onPrimaryContainer,
+                        color: context.colors.onSurface,
                       ),
                     ),
                     if (nav.road != null && nav.road!.isNotEmpty)
@@ -197,9 +199,7 @@ class _DirectionsHero extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: context.text.bodyMedium!.copyWith(
-                          color: context.colors.onPrimaryContainer.withValues(
-                            alpha: 0.8,
-                          ),
+                          color: context.colors.onSurfaceVariant,
                         ),
                       ),
                   ],
@@ -236,16 +236,14 @@ class _DirectionsHero extends StatelessWidget {
               Icon(
                 Icons.two_wheeler,
                 size: 16,
-                color: context.colors.onPrimaryContainer.withValues(alpha: 0.7),
+                color: context.colors.onSurfaceVariant,
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   'Live on your cluster',
                   style: context.text.labelMedium!.copyWith(
-                    color: context.colors.onPrimaryContainer.withValues(
-                      alpha: 0.7,
-                    ),
+                    color: context.colors.onSurfaceVariant,
                   ),
                 ),
               ),
@@ -280,22 +278,21 @@ class _HeroChip extends StatelessWidget {
       height: 34,
       padding: const EdgeInsets.symmetric(horizontal: 11),
       decoration: BoxDecoration(
-        color: context.colors.onPrimaryContainer.withValues(alpha: 0.07),
+        color: context.colors.surfaceContainerLowest.withValues(alpha: 0.65),
         borderRadius: BorderRadius.circular(AppShapes.chip),
+        border: Border.all(
+          color: context.colors.onSurface.withValues(alpha: 0.06),
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            icon,
-            size: 15,
-            color: context.colors.onPrimaryContainer.withValues(alpha: 0.7),
-          ),
+          Icon(icon, size: 15, color: context.colors.onSurfaceVariant),
           const SizedBox(width: 6),
           Text(
             label,
             style: context.text.labelMedium!.copyWith(
-              color: context.colors.onPrimaryContainer,
+              color: context.colors.onSurface,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
@@ -376,7 +373,14 @@ class _ClusterPreview extends StatelessWidget {
       decoration: BoxDecoration(
         color: glass,
         borderRadius: BorderRadius.circular(AppShapes.card),
-        border: Border.all(color: ink.withValues(alpha: 0.1)),
+        border: Border.all(color: ink.withValues(alpha: 0.12)),
+        boxShadow: [
+          BoxShadow(
+            color: context.surfaces.glow.withValues(alpha: 0.14),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -388,7 +392,7 @@ class _ClusterPreview extends StatelessWidget {
                 height: 5,
                 decoration: BoxDecoration(
                   color: active
-                      ? context.semantic.brandStart
+                      ? context.surfaces.accent
                       : ink.withValues(alpha: 0.3),
                   shape: BoxShape.circle,
                 ),
@@ -416,7 +420,7 @@ class _ClusterPreview extends StatelessWidget {
                 active ? maneuverIcon(nav.maneuver) : Icons.navigation,
                 size: 46,
                 color: active
-                    ? context.semantic.brandStart
+                    ? context.surfaces.accent
                     : ink.withValues(alpha: 0.3),
               ),
               const SizedBox(width: 16),

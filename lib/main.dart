@@ -15,41 +15,58 @@ Future<void> main() async {
   runApp(MyScootyApp(state: state));
 }
 
-class MyScootyApp extends StatelessWidget {
+class MyScootyApp extends StatefulWidget {
   const MyScootyApp({super.key, required this.state});
 
   final AppState state;
 
   @override
+  State<MyScootyApp> createState() => _MyScootyAppState();
+}
+
+class _MyScootyAppState extends State<MyScootyApp> {
+  AccentTheme? _accent;
+  ThemeData? _light;
+  ThemeData? _dark;
+
+  void _ensureThemes() {
+    final state = widget.state;
+    if (_accent == state.accentTheme && _light != null) {
+      return;
+    }
+    _accent = state.accentTheme;
+    final palette = paletteFor(state.accentTheme);
+    _light = buildAppTheme(
+      ColorScheme.fromSeed(
+        seedColor: palette.seed,
+        brightness: Brightness.light,
+      ),
+      palette: palette,
+    );
+    _dark = buildAppTheme(
+      ColorScheme.fromSeed(
+        seedColor: palette.seed,
+        brightness: Brightness.dark,
+      ),
+      palette: palette,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: state,
+      listenable: widget.state,
       builder: (context, _) {
-        final palette = paletteFor(state.accentTheme);
-        final light = buildAppTheme(
-          ColorScheme.fromSeed(
-            seedColor: palette.seed,
-            brightness: Brightness.light,
-          ),
-          palette: palette,
-          gradients: state.useGradients,
-        );
-        final dark = buildAppTheme(
-          ColorScheme.fromSeed(
-            seedColor: palette.seed,
-            brightness: Brightness.dark,
-          ),
-          palette: palette,
-          gradients: state.useGradients,
-        );
+        _ensureThemes();
+        final state = widget.state;
 
         return AppScope(
           state: state,
           child: MaterialApp(
             title: 'MyScooty',
             debugShowCheckedModeBanner: false,
-            theme: light,
-            darkTheme: dark,
+            theme: _light,
+            darkTheme: _dark,
             themeMode: switch (state.themeMode) {
               AppThemeMode.system => ThemeMode.system,
               AppThemeMode.light => ThemeMode.light,

@@ -31,7 +31,7 @@ class _InsightsScreenState extends State<InsightsScreen> {
     final sessions = state.chargingSessions
         .where((s) => s.start.isAfter(cutoff))
         .toList();
-    final telemetry = state.telemetry
+    final telemetry = state.telemetryPoints
         .where((t) => t.time.isAfter(cutoff))
         .toList();
     final totals = totalsOf(rides);

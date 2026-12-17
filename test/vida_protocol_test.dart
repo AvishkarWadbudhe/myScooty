@@ -257,4 +257,211 @@ void main() {
       expect(VidaStatsTags.summary(99, const [99]), 'Tag 99 · 1 bytes');
     });
   });
+
+  group('VIDA VX2 Go 3.4 profile and decoders', () {
+    test('labels the encrypted command service and never accesses it', () {
+      expect(VidaUuids.label(VidaUuids.serviceCommands), 'serviceCommands');
+      expect(VidaUuids.label(VidaUuids.commandWrite), 'commandWrite (0x0201)');
+      expect(
+        VidaUuids.label(VidaUuids.commandNotify),
+        'commandNotify (0x0202)',
+      );
+      expect(
+        VidaUuids.label(VidaUuids.commandIndicate),
+        'commandIndicate (0x0203)',
+      );
+      expect(
+        VidaGattProfile.isForbiddenService(VidaUuids.serviceCommands),
+        isTrue,
+      );
+      expect(VidaGattProfile.isNeverAccess(VidaUuids.commandWrite), isTrue);
+      expect(VidaGattProfile.isNeverAccess(VidaUuids.statsFrames), isFalse);
+    });
+
+    test('lists observed GATT profile services and characteristics', () {
+      final info = VidaGattProfile.services.firstWhere(
+        (s) => s.uuid == VidaUuids.serviceInfo,
+      );
+      expect(info.characteristics.map((c) => c.shortHex), [
+        '0101',
+        '0102',
+        '0103',
+        '0104',
+        '0105',
+      ]);
+      final stats = VidaGattProfile.services.firstWhere(
+        (s) => s.uuid == VidaUuids.serviceStats,
+      );
+      expect(stats.characteristics.map((c) => c.shortHex), ['0401', '0402']);
+      final profile = VidaGattProfile.services;
+      expect(profile.length, 4);
+    });
+
+    test('documents the reference stats tag list without tag 12', () {
+      expect(VidaStatsTags.all, containsAll([1, 2, 3, 10, 11, 13]));
+      expect(VidaStatsTags.all, isNot(contains(12)));
+      expect(VidaStatsTags.label(13), 'Status');
+      expect(vidaStatsSubscribe(1, 200), [0x01, 0x01, 0x00, 0xC8]);
+      expect(vidaStatsSubscribe(1, 200), vidaBmsSubscription);
+    });
+
+    test('decodes charge time, status flags and pack temperatures', () {
+      const bytes = [
+        0x01,
+        0x26,
+        0xBF,
+        0x1F,
+        0x66,
+        0x1A,
+        0x18,
+        0x1D,
+        0x50,
+        0x22,
+        0x26,
+        0xBD,
+        0x1F,
+        0x6A,
+        0x1C,
+        0x5B,
+        0x1A,
+        0x18,
+        0x26,
+        0xC1,
+        0x1F,
+        0x63,
+        0x1C,
+        0x51,
+        0x1A,
+        0x0E,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+      ];
+      final frame = decodeVidaBms(bytes)!;
+      expect(frame.total.health, closeTo(99.19, 0.001));
+      expect(frame.total.soc, closeTo(80.38, 0.001));
+      expect(frame.total.temperatureC, closeTo(26.80, 0.001));
+      expect(frame.total.status, 0);
+      expect(frame.chargeTimeRaw, 469);
+      expect(frame.front.soc, closeTo(80.42, 0.001));
+      expect(frame.rear.soc, closeTo(80.35, 0.001));
+      expect(frame.front.status, 2);
+      expect(frame.rear.status, 2);
+      expect(frame.charging, isFalse);
+    });
+
+    test('decodes the captured 26-byte drive frame vector', () {
+      const bytes = [
+        0x01,
+        0x26,
+        0xBF,
+        0x1F,
+        0x97,
+        0x1A,
+        0x0E,
+        0x1D,
+        0x54,
+        0x44,
+        0x26,
+        0xBD,
+        0x1F,
+        0x99,
+        0x1C,
+        0x9A,
+        0x1A,
+        0x0E,
+        0x26,
+        0xC1,
+        0x1F,
+        0x96,
+        0x1C,
+        0x97,
+        0x1A,
+        0x04,
+      ];
+      final frame = decodeVidaBms(bytes)!;
+      expect(frame.total.soc, closeTo(80.87, 0.001));
+      expect(frame.bmsStatus, 4);
+      expect(frame.chargeTimeRaw, 469);
+      expect(frame.front.status, 4);
+      expect(frame.rear.status, 4);
+      expect(frame.front.temperatureC, closeTo(26.70, 0.001));
+      expect(frame.rear.temperatureC, closeTo(26.60, 0.001));
+      expect(frame.front.energy, closeTo(73.22, 0.001));
+      expect(frame.charging, isFalse);
+    });
+
+    test('wraps known and unknown stats frames safely', () {
+      final bms = decodeVidaStatsFrame(bmsFrame())!;
+      expect(bms.tag, 1);
+      expect(bms.bms, isNotNull);
+      expect(bms.confidence, VidaConfidence.reference);
+
+      final unknown = decodeVidaStatsFrame(const [7, 0xAA, 0xBB])!;
+      expect(unknown.tag, 7);
+      expect(unknown.bms, isNull);
+      expect(unknown.confidence, VidaConfidence.unconfirmed);
+      expect(unknown.payload, [7, 0xAA, 0xBB]);
+      expect(decodeVidaStatsFrame(const []), isNull);
+    });
+
+    test('decodes TCU info and never exposes IMEI or VIN in summary', () {
+      final bytes = List<int>.filled(53, 0);
+      void put(int start, String text) {
+        for (var i = 0; i < text.length; i++) {
+          bytes[start + i] = text.codeUnitAt(i);
+        }
+      }
+
+      put(0, '123456789012345');
+      put(15, 'VIN12345678901234');
+      put(32, '1.2');
+      put(36, '3.4');
+      put(39, 'A');
+      put(40, 'PART-001');
+      final info = decodeVidaTcuInfo(bytes);
+      expect(info.imei, '123456789012345');
+      expect(info.vin, 'VIN12345678901234');
+      expect(info.firmware, '1.2');
+      expect(info.protocolVersion, '3.4');
+      expect(info.hardwareVersion, 'A');
+      expect(info.partNumber, 'PART-001');
+      final summary = info.summary();
+      expect(summary['Firmware'], '1.2');
+      expect(summary['Protocol'], '3.4');
+      expect(summary['Hardware'], 'A');
+      expect(summary['Part number'], 'PART-001');
+      expect(summary.values.join(), isNot(contains('123456789012345')));
+      expect(summary.values.join(), isNot(contains('VIN12345678901234')));
+    });
+
+    test('decodes regeneration and acceleration nibbles from 0x0105', () {
+      final status = decodeVidaVehicleState(const [0x80, 0, 0x20, 0x75, 25, 0]);
+      expect(status.rideModeCode, 2);
+      expect(status.regenerationLevel, 7);
+      expect(status.accelerationLevel, 5);
+      expect(status.speedLimitKmh, 25);
+    });
+
+    test('telemetry keeps unknown values null and marks stale snapshots', () {
+      final now = DateTime(2026, 12, 16, 21, 45);
+      const unknown = VidaTelemetry();
+      expect(unknown.batteryChargePercent, isNull);
+      expect(unknown.batteryVoltageV, isNull);
+      expect(unknown.batteryCurrentA, isNull);
+      expect(unknown.isStale(now), isTrue);
+
+      final fresh = VidaTelemetry(
+        lastUpdated: now.subtract(const Duration(seconds: 2)),
+        batteryChargePercent: 80.5,
+        source: VidaTelemetrySource.ecuReported,
+        confidence: VidaConfidence.reference,
+      );
+      expect(fresh.isStale(now), isFalse);
+      expect(fresh.isStale(now.add(const Duration(seconds: 4))), isTrue);
+      expect(fresh.source, VidaTelemetrySource.ecuReported);
+      expect(fresh.confidence, VidaConfidence.reference);
+    });
+  });
 }

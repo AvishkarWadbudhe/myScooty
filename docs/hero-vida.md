@@ -94,10 +94,12 @@ Subscribe with `0x0401 = [tag, enable, 0x00, period]`, `period` in milliseconds 
 about twice a second and period 0 returns one frame. Frames arrive on `0x0402` with the tag in
 byte 0.
 
-Tags seen: 1 BMS, 2 dynamics, 3 static, 4 EV faults, 5 motor controller, 6 temperature, 7 GNSS,
-8 IMU, 9 alerts, 10 network, 11 ECU, 12 ICE faults, 13 status. Only tag 1 is decoded; all tags are
-requested immediately on connect and again every 10 s, so a fresh log contains every tag within
-15 s. The communication log keeps the latest raw frame for each tag and labels it by tag.
+Tags documented in the VIDA VX2 Go 3.4 reference: 1 BMS, 2 dynamics, 3 static vehicle data,
+4 EV faults, 5 motor controller, 6 temperature, 7 GNSS, 8 IMU, 9 alerts, 10 network, 11 ECU,
+13 status. Tag 12 is not in the reference list and is not probed. Only tag 1 is decoded; the
+documented tags are requested immediately on connect and again every 10 s, so a fresh log
+contains every tag within 15 s. The communication log keeps the latest raw frame for each tag
+and labels it by tag. Unknown/undocumented tag layouts are never guessed.
 
 ### BMS frame (tag 1), 26 bytes
 
@@ -107,7 +109,7 @@ requested immediately on connect and again every 10 s, so a fresh log contains e
 | 1–2 | Scooter state of health | % × 100 |
 | 3–4 | Scooter state of charge (average of both packs) | % × 100 |
 | 5–6 | Scooter temperature | (°C + 40) × 100 |
-| 7, 8 (high nibble) | Charge time (12 bits) | not decoded |
+| 7, 8 (high nibble) | Charge time (12 bits) | raw value kept as `chargeTimeRaw`; unit not yet validated |
 | 8 (low nibble) | BMS status | 4 = drive, 0/2 = standby, 1 = charging; 3 and 0xE are transient |
 | 9 | Pack 1 status (high nibble), pack 2 status (low nibble) | as above |
 
@@ -115,8 +117,8 @@ The cluster's charging badge is not reliable from a single status frame: a captu
 status `0x54`/`0x44` (4 and a transient 0xE) with a nonzero charge-time field. MyScooty only treats
 status 1 as charging after it repeats in two consecutive frames, and also infers charging from a
 sustained SOC rise while stationary. Single-frame status 3 blips never start a charging session.
-| 10–17 | Pack 1: health, charge, energy, temperature | as above |
-| 18–25 | Pack 2: health, charge, energy, temperature | as above |
+| 10–17 | Pack 1: health, charge, energy, temperature | as above (pack field names beyond health/charge/temperature still reference-only) |
+| 18–25 | Pack 2: health, charge, energy, temperature | as above (pack field names beyond health/charge/temperature still reference-only) |
 
 The scale is detected from the data and latched per scooter (`BmsDecoder`): percentages are
 raw ÷ 100 and temperatures raw ÷ 100 − 40 °C on the VX2. Pack 1 sometimes sends raw `0x0028`
@@ -124,6 +126,41 @@ raw ÷ 100 and temperatures raw ÷ 100 − 40 °C on the VX2. Pack 1 sometimes s
 (charge × learned km per %), because no range field has been identified yet. The starting baseline
 matches the scooter's display at full charge — 99 km Eco, 70 km Ride and 60 km Sport — and rides
 learned in faster modes are normalised back to the Eco baseline.
+
+## Telemetry confidence, sources and stale data
+
+The shared protocol layer labels every GATT UUID and characteristic with its observed properties
+and a confidence level: `OBSERVED`, `REFERENCE`, `VALIDATED` or `UNCONFIRMED`. Profile topology
+and the observed scanner properties are `OBSERVED`; BMS and TCU/statistics semantic mappings are
+`REFERENCE` until compared with the scooter display; service two remains `UNCONFIRMED` and is
+never accessed.
+
+`VidaTelemetry` keeps unknown values as `null` rather than zero (battery voltage/current are not
+yet reported by a validated field). ECU-reported values and locally calculated values (range, GPS
+speed, recorded odometer) are distinguished by `VidaTelemetrySource`. Telemetry older than 5 s,
+or received before the link was lost, is marked stale through `telemetryStale` and `linkLive`, so
+the UI never shows old readings as live. The communication log redacts bytes 0–31 of `0x0101`
+(IMEI/VIN) even when raw capture is on.
+
+### Test vectors from captured frames (redacted)
+
+Captured 2026-12-14, 30-byte MTU-padded tag-1 frame (26-byte core is the first 26 bytes):
+
+```
+01 26 BF 1F 66 1A 18 1D 50 22 26 BD 1F 6A 1C 5B 1A 18
+26 C1 1F 63 1C 51 1A 0E 00 00 00 00
+```
+
+Decodes as total health 99.19%, charge 80.38%, temperature 26.8 °C, charge-time raw 469,
+BMS status 0 (standby), pack status flags 2/2; pack 1 charge 80.42%, pack 2 charge 80.35%.
+
+```
+01 26 BF 1F 97 1A 0E 1D 54 44 26 BD 1F 99 1C 9A 1A 0E
+26 C1 1F 96 1C 97 1A 04
+```
+
+Decodes as total charge 80.87%, status 4 (drive, not charging), pack temperatures 26.70 °C and
+26.60 °C. Both vectors are checked in `test/vida_protocol_test.dart`.
 
 ## Cluster channel (service three)
 
